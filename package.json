@@ -1,0 +1,25 @@
+{
+  "name": "document-finalizer",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Finalize AI-drafted documents into clean, human-sounding, modern .docx files.",
+  "scripts": {
+    "detect": "avoid-ai-writing",
+    "slop": "python .opencode/skills/sloptrim/scripts/detect.py",
+    "slop:clean": "python .opencode/skills/sloptrim/scripts/detect.py --clean",
+    "score": "node scripts/score.mjs",
+    "prepare": "python scripts/prepare.py",
+    "build:docx": "python scripts/build_docx.py",
+    "upgrade:docx": "python scripts/upgrade_docx.py",
+    "watermarks:serve": "python vendor/watermarks-remover/service/scripts/server.py --host 127.0.0.1 --port 8765",
+    "watermarks:inspect": "python vendor/watermarks-remover/service/scripts/inspect_file.py",
+    "watermarks:clean": "python vendor/watermarks-remover/service/scripts/clean_file.py",
+    "docx": "docx",
+    "check": "node scripts/check-env.mjs",
+    "finalize:detect": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/detect-all.ps1"
+  },
+  "devDependencies": {
+    "avoid-ai-writing-detector": "^3.38.0"
+  }
+}

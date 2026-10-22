@@ -1,0 +1,11 @@
+node_modules/
+working/*
+!working/.gitkeep
+output/*
+!output/.gitkeep
+*.report.md
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

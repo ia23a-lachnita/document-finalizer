@@ -1,0 +1,80 @@
+# Project instructions
+
+This project finalizes documents produced by AI. The user runs one command:
+
+```
+finalize <path-to-file>
+finalize <pasted text>
+```
+
+The result is always a modern `.docx`: clean, human-sounding, built from Word's
+built-in styles, with AI-writing signals driven as low as the content allows.
+
+## Ground rules
+
+- Never edit files in `input/`. Copy to `working/` first.
+- Never invent facts, names, dates, quotes, sources, metrics or citations.
+- Preserve numbers, units, proper nouns, technical terms, hedges, attribution,
+  placeholders, code, tables and verbatim quotes.
+- Detector scores are signals, not proof of authorship. Never report them as a verdict.
+- Keep the author's voice. Do not flatten prose into sterile "de-AI'd" text.
+- Remove provenance marks only from content the user owns or is authorized to edit.
+- Produce one final version, not competing drafts, unless asked.
+- Always deliver `.docx`, even when the input was `.md`, `.txt` or pasted text.
+
+## Command
+
+```powershell
+python scripts\prepare.py "<path-or-text>"   # ingest
+node scripts\score.mjs "<file>"              # both free detectors
+python scripts\build_docx.py SOURCE OUT.docx # create + modernize + validate
+python scripts\upgrade_docx.py OUT.docx      # force compatibilityMode 15
+docx validate OUT.docx
+docx render OUT.docx                         # if Word/LibreOffice is available
+```
+
+## Skills in this repo
+
+All skills live in `.opencode/skills/` and load on startup.
+
+| Skill | Use for |
+|---|---|
+| `document-finalizer` | Orchestrates the full pipeline. Start here. |
+| `no-ai-slop` | Voice-preserving edit of AI slop patterns. |
+| `avoid-ai-writing` | Deep audit + rewrite, 74 patterns, bundled free detector. |
+| `ai-writing-detector` | Detect-only mode of the above. |
+| `sloptrim` | Humanize prose; free detector that reads .docx/.pptx/.xlsx. |
+| `remove-ai-marks` | Strip invisible Unicode, metadata, C2PA; service-backed. |
+| `clean-user-facing-text` | Self-contained text-only provenance sweep. |
+| `docx-master` | Create/standardize .docx: styles, numbering, TOC, captions, cross-refs. |
+| `docx-cli` | Surgical .docx edits, tracked changes, comments, visual render. |
+
+## Pipeline
+
+1. Intake: path -> copy to `working/`; text -> `working/input.md`.
+2. Baseline: `sloptrim` + `avoid-ai-writing` + `inspect_file.py`, saved to the report.
+3. Content loop: `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-score each pass.
+   Target `avoid-ai-writing <= 15` and `sloptrim <= 20`; max 4 passes.
+4. Provenance: `clean-user-facing-text` or the watermark service.
+5. Format: rebuild from Markdown or edit in place; built-in styles only.
+6. Modernize: `compatibilityMode 15`; validate; render; confirm facts unchanged.
+
+Deliver `output/<name>.docx` with `working/<name>.report.md`.
+
+## Formatting rules
+
+- Built-in Word styles only: `Title`, `Subtitle`, `Heading 1-3`, `Normal`,
+  `List Bullet`, `List Number`, `Quote`, `Caption`, `Table Grid`.
+- Calibri 11pt body, theme heading fonts, no custom fonts or one-off colours.
+- Headings carry `OutlineLevel`; lists use real numbering; captions use fields.
+- Page footer with "Page X of Y"; TOC for documents over ~3 pages.
+- No empty paragraphs as spacing; no typed heading numbers or fake bullets.
+- `docx validate` must pass; compatibility mode must be 15.
+
+## Environment
+
+- Node.js 22, Python 3.11+, `docx` CLI (`bun-docx` 0.27+).
+- `avoid-ai-writing-detector` installed locally.
+- Watermark service is optional; metadata cleaning of DOCX works without it.
+- `gh` CLI installed for the GitHub repo.
+- No paid API is required.

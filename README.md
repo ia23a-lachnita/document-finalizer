@@ -1,0 +1,121 @@
+# Document Finalizer
+
+Turn an AI-drafted document into a clean, human-sounding, modern `.docx` with one
+command:
+
+```
+finalize C:\path\to\draft.docx
+finalize The pasted text goes here...
+```
+
+The finished file always lands in `output/`, built from Word's built-in styles, with
+`compatibilityMode 15` so Word opens it normally instead of showing "Compatibility
+Mode" or asking to convert.
+
+## What it does
+
+1. **Ingest** - copies the file to `working/` or writes pasted text to
+   `working/input.md`. The original is never touched.
+2. **Detect** - scores the text with two free, local detectors:
+   `avoid-ai-writing` and `sloptrim`.
+3. **Revise** - runs `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-scoring
+   after every pass, until `avoid-ai-writing <= 15` and `sloptrim <= 20` or four
+   passes have run. Facts, citations, numbers and quotes are preserved.
+4. **Strip provenance** - removes invisible Unicode, docx custom properties,
+   C2PA/EXIF/XMP metadata and similar marks.
+5. **Build Word** - creates or rebuilds a `.docx` with built-in styles only
+   (`Title`, `Heading 1-3`, `Normal`, `List Bullet`, `List Number`, `Quote`,
+   `Caption`, `Table Grid`), Calibri body text, real headings and lists.
+6. **Verify** - `docx validate`, final score, visual render when Word/LibreOffice
+   is available, and a written report.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and stage contract.
+
+## Setup
+
+Already configured in this repo. To verify or repair:
+
+```powershell
+npm run check
+npm install                 # if node_modules is missing
+npm i -g bun-docx           # if the docx CLI is missing
+```
+
+Requirements: Node.js 18+, Python 3.10+, the `docx` CLI (0.27+). Word or
+LibreOffice is optional and enables `docx render` for visual checks.
+
+## Use
+
+```powershell
+# in opencode
+/finalize input\report.docx
+/finalize "Paste the whole document text here"
+/finalize input\draft.md
+
+# from a terminal
+npm run score -- input\draft.md
+npm run build:docx -- input\draft.md output\final.docx --force
+npm run upgrade:docx -- output\final.docx
+```
+
+Or drive the steps yourself:
+
+```powershell
+python scripts\prepare.py "input\report.docx"
+node scripts\score.mjs "working\report.docx"
+python scripts\build_docx.py "working\final.md" "output\report.docx" --force
+python scripts\upgrade_docx.py "output\report.docx"
+docx validate "output\report.docx"
+```
+
+## Detector targets
+
+| Signal | Target | Meaning |
+|---|---|---|
+| `avoid-ai-writing` | <= 15 | minimal AI signals |
+| `sloptrim` | <= 20 | clean / light tells |
+
+Both run locally. No account, API key or upload:
+
+```powershell
+npx avoid-ai-writing draft.md
+python .opencode\skills\sloptrim\scripts\detect.py report.docx
+node scripts\score.mjs report.docx     # both at once, JSON
+```
+
+`sloptrim` reads `.docx`, `.pptx`, `.xlsx`, `.odt`, `.epub` and plain text.
+`avoid-ai-writing` is text-only and returns structured JSON.
+
+## Installed skills
+
+| Skill | Source | License | Purpose |
+|---|---|---|---|
+| `document-finalizer` | this repo | MIT | Orchestrates the pipeline |
+| `no-ai-slop` | [petergyang/no-ai-slop](https://github.com/petergyang/no-ai-slop) | MIT | 20+ slop patterns, voice-preserving |
+| `avoid-ai-writing` | [conorbronsdon/avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing) | MIT | 74-pattern audit + rewrite |
+| `ai-writing-detector` | same repo | MIT | Detect-only mode |
+| `sloptrim` | [seyedehsanhadi/sloptrim](https://github.com/seyedehsanhadi/sloptrim) | Apache-2.0 | 71 patterns, style profiles, docx detector |
+| `remove-ai-marks` | [guillaumemeyer/watermarks-remover](https://github.com/guillaumemeyer/watermarks-remover) | MIT | Invisible Unicode, C2PA, metadata |
+| `clean-user-facing-text` | same repo | MIT | Self-contained text provenance sweep |
+| `docx-master` | [hawa130/docx-master](https://github.com/hawa130/docx-master) | Apache-2.0 | Styles, numbering, TOC, captions, cross-refs |
+| `docx-cli` | [kklimuk/docx-cli](https://github.com/kklimuk/docx-cli) | LGPL-3.0 | Tracked changes, comments, surgical edits |
+
+Full attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Notes
+
+- **Restart opencode** after changing skills or commands. They are read once at startup.
+- Detector scores are signals, not an authorship verdict. Optimize the writing,
+  not the number.
+- The watermark service removes provenance metadata and invisible characters. It
+  does not remove statistical token watermarks without a rewrite backend; the
+  content loop handles those.
+- Only clean provenance marks from content you own or are authorized to edit.
+
+## Not installed on purpose
+
+- **Anthropic's official `docx` skill** is source-available but its license forbids
+  copying or retaining it outside Anthropic's services.
+- **`minimax-docx`** needs the .NET SDK, which is not installed here.
+- **`ai-detect`** is a good optional neural detector (local, MIT), but it downloads a
+  ~1.7 GB model plus PyTorch. Install only if you want a model-based second signal.
