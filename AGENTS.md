@@ -21,6 +21,9 @@ built-in styles, with AI-writing signals driven as low as the content allows.
 - Remove provenance marks only from content the user owns or is authorized to edit.
 - Produce one final version, not competing drafts, unless asked.
 - Always deliver `.docx`, even when the input was `.md`, `.txt` or pasted text.
+- After a major architecture or pipeline change, update the docs and tests,
+  commit, and push to `origin/main` without waiting to be asked. Confirm
+  `git status -sb` shows neither local commits ahead of nor behind the remote.
 
 ## Command
 
@@ -67,7 +70,8 @@ Deliver `output/<name>.docx` with `working/<name>.report.md`.
   `List Bullet`, `List Number`, `Quote`, `Caption`, `Table Grid`.
 - Calibri 11pt body, theme heading fonts, no custom fonts or one-off colours.
 - Headings carry `OutlineLevel`; lists use real numbering; captions use fields.
-- Page footer with "Page X of Y"; TOC for documents over ~3 pages.
+- Page footer with native `PAGE`/`NUMPAGES` fields, localized to the document
+  language (`Page X of Y`, `Seite X von Y`); TOC for documents over ~3 pages.
 - No empty paragraphs as spacing; no typed heading numbers or fake bullets.
 - `docx validate` must pass; compatibility mode must be 15.
 

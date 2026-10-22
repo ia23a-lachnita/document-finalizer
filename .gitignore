@@ -1,4 +1,6 @@
 node_modules/
+input/*
+!input/.gitkeep
 working/*
 !working/.gitkeep
 output/*

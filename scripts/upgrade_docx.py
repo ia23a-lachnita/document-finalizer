@@ -31,7 +31,10 @@ def upgrade_settings(xml: str) -> tuple[str, bool]:
     if "<w:compat/>" in xml:
         xml = xml.replace("<w:compat/>", f"<w:compat>{COMPAT}</w:compat>", 1)
     elif "<w:compat>" in xml:
-        xml = xml.replace("<w:compat>", f"<w:compat>{COMPAT}", 1)
+        if "<w:compatSetting" in xml:
+            xml = xml.replace("<w:compatSetting", f"{COMPAT}<w:compatSetting", 1)
+        else:
+            xml = xml.replace("</w:compat>", f"{COMPAT}</w:compat>", 1)
     else:
         xml = xml.replace("</w:settings>", f"<w:compat>{COMPAT}</w:compat></w:settings>")
 
