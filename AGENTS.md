@@ -77,5 +77,8 @@ Deliver `output/<name>.docx` with `working/<name>.report.md`.
 - `docx` CLI installed with `npm i -g bun-docx` (0.27+).
 - `avoid-ai-writing-detector` installed locally.
 - Watermark service is optional; metadata cleaning of DOCX works without it.
-- `gh` CLI installed for the GitHub repo.
+- `gh` CLI installed and authenticated (token in
+  `%APPDATA%\GitHub CLI\hosts.yml`; scopes gist/repo/workflow). If org-level
+  commands are needed, run `gh auth refresh -h github.com -s read:org`.
+- GitHub repo: https://github.com/ia23a-lachnita/document-finalizer (private, `main`).
 - No paid API is required.
