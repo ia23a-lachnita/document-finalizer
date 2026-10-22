@@ -41,8 +41,15 @@ npm install                 # if node_modules is missing
 npm i -g bun-docx           # if the docx CLI is missing
 ```
 
-Requirements: Node.js 18+, Python 3.10+, the `docx` CLI (0.27+). Word or
-LibreOffice is optional and enables `docx render` for visual checks.
+Requirements:
+
+- Node.js 18+ (for the scoring and env scripts)
+- Python 3.10+ (for ingest/build scripts)
+- [Bun](https://bun.sh) 1.3+ (`winget install Oven.Bun` or
+  `powershell -c "irm bun.sh/install.ps1|iex"`) - the `docx` CLI runs on Bun
+- the `docx` CLI: `npm i -g bun-docx`
+
+Word or LibreOffice is optional and enables `docx render` for visual checks.
 
 ## Use
 

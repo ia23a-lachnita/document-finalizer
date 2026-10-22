@@ -73,7 +73,8 @@ Deliver `output/<name>.docx` with `working/<name>.report.md`.
 
 ## Environment
 
-- Node.js 22, Python 3.11+, `docx` CLI (`bun-docx` 0.27+).
+- Node.js 22, Python 3.11+, Bun 1.3+ (the `docx` CLI runs on Bun).
+- `docx` CLI installed with `npm i -g bun-docx` (0.27+).
 - `avoid-ai-writing-detector` installed locally.
 - Watermark service is optional; metadata cleaning of DOCX works without it.
 - `gh` CLI installed for the GitHub repo.

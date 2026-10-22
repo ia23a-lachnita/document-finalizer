@@ -29,8 +29,11 @@ add("Node.js >= 18", Number(node.split(".")[0]) >= 18, `v${node}`);
 const python = run("python", ["--version"]);
 add("Python >= 3.10", Boolean(python), python ?? "not found");
 
+const bun = run("bun", ["--version"]);
+add("Bun >= 1.3", Boolean(bun), bun ?? "run: https://bun.sh/install");
+
 const docx = run("docx", ["--version"]);
-add("docx CLI", Boolean(docx), docx ?? "run: npm i -g bun-docx");
+add("docx CLI", Boolean(docx), docx ?? "run: npm i -g bun-docx (needs Bun)");
 
 const detector = process.platform === "win32"
   ? join(root, "node_modules", ".bin", "avoid-ai-writing.cmd")
