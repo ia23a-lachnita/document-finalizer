@@ -9,7 +9,7 @@
     "slop": "python .opencode/skills/sloptrim/scripts/detect.py",
     "slop:clean": "python .opencode/skills/sloptrim/scripts/detect.py --clean",
     "score": "node scripts/score.mjs",
-    "prepare": "python scripts/prepare.py",
+    "ingest": "python scripts/prepare.py",
     "build:docx": "python scripts/build_docx.py",
     "upgrade:docx": "python scripts/upgrade_docx.py",
     "watermarks:serve": "python vendor/watermarks-remover/service/scripts/server.py --host 127.0.0.1 --port 8765",
