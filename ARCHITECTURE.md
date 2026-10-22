@@ -6,7 +6,7 @@ feedback loop, not a one-shot check.
 ```mermaid
 flowchart TD
     A["finalize PATH or TEXT"] --> B{Path exists?}
-    B -- Yes --> C["Copy to working/<br/>input/ untouched"]
+    B -- Yes --> C["Copy to working/<br/>input/ untouched<br/>+ adjacent task brief"]
     B -- No --> D["Write raw text to<br/>working/input.md"]
     C --> E["Baseline score<br/>sloptrim + avoid-ai-writing<br/>provenance inspect"]
     D --> E
@@ -22,7 +22,7 @@ flowchart TD
 
     J --> L["upgrade_docx.py<br/>compatibilityMode 15"]
     K --> L
-    L --> M["docx validate"]
+    L --> M["docx validate<br/>check_links.py --http"]
     M --> N["Final score + render"]
     N --> O["output/<name>.docx<br/>working/<name>.report.md"]
 ```
@@ -31,13 +31,13 @@ flowchart TD
 
 | Stage | Owner | Deterministic? | Output |
 |---|---|---|---|
-| Ingest | `scripts/prepare.py` | yes | working copy or `input.md` |
+| Ingest | `scripts/prepare.py` | yes | working copy, `input.md`, task brief |
 | Detect | `scripts/score.mjs` | yes | two scores + findings |
 | Content loop | agent + three text skills | no (editorial) | revised text |
 | Provenance | watermark scripts / skills | yes | cleaned file |
 | Build/format | `docx`, `docx-master`, `docx-cli` | mostly | `.docx` |
 | Compatibility | `scripts/upgrade_docx.py` | yes | `compatibilityMode=15` |
-| Verify | `scripts/score.mjs`, `docx validate`, `docx render` | yes | report |
+| Verify | `scripts/score.mjs`, `scripts/check_links.py`, `docx validate`, `docx render` | yes | report |
 
 ## Why the loop stops
 

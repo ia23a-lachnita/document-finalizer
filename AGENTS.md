@@ -25,13 +25,39 @@ built-in styles, with AI-writing signals driven as low as the content allows.
   commit, and push to `origin/main` without waiting to be asked. Confirm
   `git status -sb` shows neither local commits ahead of nor behind the remote.
 
+## Workflow learnings
+
+These are standing requirements, not optional checks.
+
+- **Read the task brief first.** If `input/*PROMPT_TO_AI*.md` exists (including
+  the misspelled `*INTIAL*`), read it before planning or scoring. It defines the
+  required sections, scope and constraints. Treat it as context, not as a source
+  to cite.
+- **Audit sources, not just URLs.** Resolve every DOI/URL, compare authors,
+  year, title and venue against the bibliography, and check that the source
+  supports the sentence it is attached to. An automated 403/Cloudflare response
+  is not a dead link; verify via Crossref or a browser.
+- **Test hyperlinks in the package.** Run
+  `python scripts\check_links.py OUT.docx --http`. Confirm every `w:hyperlink`
+  has a relationship, every external relationship is used, and no stray template
+  links remain. Do not report "native links" without this check.
+- **Use a small, sourced economic set.** When the brief asks for an economic
+  angle, add two or three country examples with real statistics and a clear
+  year/PPP basis, not a long country list. Keep the distinction between an
+  attention-test proxy and actual workplace productivity.
+- **Check task alignment.** If the brief asks for a mix of topics, state which
+  part of each topic is covered. Do not silently narrow the scope.
+- **Keep source and content in sync.** If you edit the `.docx` in place, update
+  the Markdown source and the report too.
+
 ## Command
 
 ```powershell
-python scripts\prepare.py "<path-or-text>"   # ingest
+python scripts\prepare.py "<path-or-text>"   # ingest + task brief
 node scripts\score.mjs "<file>"              # both free detectors
 python scripts\build_docx.py SOURCE OUT.docx # create + modernize + validate
 python scripts\upgrade_docx.py OUT.docx      # force compatibilityMode 15
+python scripts\check_links.py OUT.docx --http # relationships + live URLs
 docx validate OUT.docx
 docx render OUT.docx                         # if Word/LibreOffice is available
 ```
@@ -54,7 +80,8 @@ All skills live in `.opencode/skills/` and load on startup.
 
 ## Pipeline
 
-1. Intake: path -> copy to `working/`; text -> `working/input.md`.
+1. Intake: path -> copy to `working/`; text -> `working/input.md`. Also copy any
+   `input/*PROMPT_TO_AI*.md` task brief into `working/` and read it before scoring.
 2. Baseline: `sloptrim` + `avoid-ai-writing` + `inspect_file.py`, saved to the report.
 3. Content loop: `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-score each pass.
    Target `avoid-ai-writing <= 15` and `sloptrim <= 20`; max 4 passes.

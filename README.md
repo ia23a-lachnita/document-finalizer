@@ -15,7 +15,8 @@ Mode" or asking to convert.
 ## What it does
 
 1. **Ingest** - copies the file to `working/` or writes pasted text to
-   `working/input.md`. The original is never touched.
+   `working/input.md`. Any adjacent `*PROMPT_TO_AI*.md` task brief is copied into
+   `working/` as well. The original is never touched.
 2. **Detect** - scores the text with two free, local detectors:
    `avoid-ai-writing` and `sloptrim`.
 3. **Revise** - runs `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-scoring
@@ -26,8 +27,8 @@ Mode" or asking to convert.
 5. **Build Word** - creates or rebuilds a `.docx` with built-in styles only
    (`Title`, `Heading 1-3`, `Normal`, `List Bullet`, `List Number`, `Quote`,
    `Caption`, `Table Grid`), Calibri body text, real headings and lists.
-6. **Verify** - `docx validate`, final score, visual render when Word/LibreOffice
-   is available, and a written report.
+6. **Verify** - `docx validate`, final score, hyperlink and external-relationship
+   check, visual render when Word/LibreOffice is available, and a written report.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and stage contract.
 
@@ -72,6 +73,7 @@ python scripts\prepare.py "input\report.docx"
 node scripts\score.mjs "working\report.docx"
 python scripts\build_docx.py "working\final.md" "output\report.docx" --force
 python scripts\upgrade_docx.py "output\report.docx"
+python scripts\check_links.py "output\report.docx" --http
 docx validate "output\report.docx"
 ```
 

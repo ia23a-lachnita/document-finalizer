@@ -6,6 +6,8 @@ Usage:
 
 A path that exists is copied (never modified). Anything else is treated as raw
 text and written to working/input.md with the extension inferred from content.
+Task briefs next to the source (`*PROMPT_TO_AI*.md`, including the misspelled
+`*INTIAL*`) are copied too and reported on stderr.
 """
 
 from __future__ import annotations
@@ -16,6 +18,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKING = ROOT / "working"
+
+
+def copy_task_briefs(source: Path) -> list[Path]:
+    """Copy task prompts that sit next to the source into working/."""
+    copied: list[Path] = []
+    for brief in sorted(source.parent.glob("*PROMPT_TO_AI*.md")):
+        if not brief.is_file():
+            continue
+        dest = WORKING / brief.name
+        if brief.resolve() != dest.resolve():
+            shutil.copy2(brief, dest)
+        copied.append(dest)
+    return copied
 
 
 def main() -> int:
@@ -37,6 +52,8 @@ def main() -> int:
         if candidate.resolve() != dest.resolve():
             shutil.copy2(candidate, dest)
         print(dest)
+        for brief in copy_task_briefs(candidate):
+            print(f"task brief: {brief}", file=sys.stderr)
         return 0
 
     text = arg.replace("\\n", "\n")
