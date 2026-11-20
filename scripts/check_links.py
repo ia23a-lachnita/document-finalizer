@@ -17,11 +17,18 @@ from __future__ import annotations
 import argparse
 import html
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
+
+try:
+    import certifi
+    SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+except Exception:
+    SSL_CONTEXT = ssl.create_default_context()
 
 HYPERLINK_RE = re.compile(r"<w:hyperlink\b([^>]*)>(.*?)</w:hyperlink>", re.S)
 TEXT_RE = re.compile(r"<w:t[^>]*>(.*?)</w:t>", re.S)
@@ -79,12 +86,21 @@ def main() -> int:
                 }
             rels = rels_cache[rels_part]
 
+            bookmarks = set(re.findall(r'<w:bookmarkStart\b[^>]*\bw:name="([^"]+)"', xml))
+
             for link in links:
                 attrs = attributes(link.group(1))
                 rid = attrs.get("r:id", "")
+                anchor = attrs.get("w:anchor", "")
                 text = html.unescape("".join(TEXT_RE.findall(link.group(2)))).strip()
                 if not rid:
-                    errors.append(f"{part}: w:hyperlink without r:id ({text!r})")
+                    if anchor:
+                        if anchor not in bookmarks:
+                            errors.append(f"{part}: internal link to missing bookmark {anchor!r} ({text!r})")
+                        else:
+                            checked.append((part, text, f"#{anchor}"))
+                        continue
+                    errors.append(f"{part}: w:hyperlink without r:id or w:anchor ({text!r})")
                     continue
                 rel = rels.get(rid)
                 if not rel:
@@ -110,6 +126,9 @@ def main() -> int:
     if args.http:
         print("\nHTTP checks")
         for index, (part, text, target) in enumerate(checked, 1):
+            if not target.startswith(("http://", "https://")):
+                print(f"  {index:2}. [OK] internal target: {target}")
+                continue
             request = urllib.request.Request(
                 target,
                 headers={
@@ -119,7 +138,7 @@ def main() -> int:
                 },
             )
             try:
-                with urllib.request.urlopen(request, timeout=args.timeout) as response:
+                with urllib.request.urlopen(request, timeout=args.timeout, context=SSL_CONTEXT) as response:
                     status = response.status
                     final = response.geturl()
                     response.read(1)
