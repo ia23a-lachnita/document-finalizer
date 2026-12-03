@@ -54,7 +54,10 @@ These are standing requirements, not optional checks.
 
 ```powershell
 python scripts\prepare.py "<path-or-text>"     # ingest + task brief
-node scripts\score.mjs "<file>"                # both free detectors
+node scripts\score.mjs "<file>"                # regex + local GPU neural ensemble (if .venv installed)
+.venv\Scripts\python.exe scripts\detect_neural.py "<file>" # multilingual PPL/LRR/GLTR + sentence heatmap
+python scripts\detect_external.py "<file>"     # optional GPTZero / Pangram API (via .env keys)
+.venv\Scripts\python.exe scripts\import_gptzero_pdf.py "scan.pdf" # ingest exported GPTZero PDF report
 python scripts\sanitize_text.py SOURCE --check # sharp-s, niche Unicode, invisibles
 python scripts\build_docx.py SOURCE OUT.docx --force --language en-GB
                                                # sanitize + build + nativize + scrub + validate
@@ -90,8 +93,12 @@ All skills live in `.opencode/skills/` and load on startup.
    `input/*PROMPT_TO_AI*.md` task brief into `working/` and read it before scoring.
 2. Baseline: `sloptrim` + `avoid-ai-writing` + `inspect_file.py` + `audit_docx.py`,
    saved to the report.
-3. Content loop: `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-score each pass.
-   Target `avoid-ai-writing <= 15` and `sloptrim <= 20`; max 4 passes.
+3. Content loop: `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-score each pass
+   with `scripts/score.mjs` (which runs both regex detectors AND the local GPU
+   multilingual neural ensemble `scripts/detect_neural.py` when `.venv` is present).
+   Target `avoid-ai-writing <= 15`, `sloptrim <= 20`, and `neural <= 35%` (using the
+   per-sentence PPL/LRR/GLTR heatmap to target robotic low-perplexity sentences);
+   max 4 passes.
 4. Character hygiene: `scripts/sanitize_text.py` enforces zero sharp-s (`ß`/`ẞ`,
    unless `--allow-eszett`), zero niche Unicode (em/en dashes, arrows, emojis,
    curly quotes, middle dots, checkboxes, ligatures), and zero invisible/homoglyph chars.

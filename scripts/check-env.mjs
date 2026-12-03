@@ -46,6 +46,17 @@ add("sloptrim detector", existsSync(slop), existsSync(slop) ? "installed" : "mis
 const wm = join(root, "vendor", "watermarks-remover", "service", "scripts", "inspect_file.py");
 add("watermarks service scripts", existsSync(wm), existsSync(wm) ? "installed" : "missing");
 
+const venvPy = process.platform === "win32"
+  ? join(root, ".venv", "Scripts", "python.exe")
+  : join(root, ".venv", "bin", "python");
+const neuralScript = join(root, "scripts", "detect_neural.py");
+const hasNeuralVenv = existsSync(venvPy) && existsSync(neuralScript);
+add(
+  "Neural multilingual detector (optional GPU)",
+  hasNeuralVenv,
+  hasNeuralVenv ? "installed in .venv (Qwen2.5 + DeBERTa/XLM-R)" : "not installed - optional local GPU detector",
+);
+
 const skillsDir = join(root, ".opencode", "skills");
 const skills = existsSync(skillsDir)
   ? readdirSync(skillsDir).filter((name) => existsSync(join(skillsDir, name, "SKILL.md")))

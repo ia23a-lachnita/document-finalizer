@@ -298,6 +298,22 @@ class TestPoisonedDocxPipeline(unittest.TestCase):
             report = audit_docx.audit_docx(out, skip_scores=True)
             self.assertTrue(report["ok"], msg=json.dumps(report, indent=2, ensure_ascii=False))
 
+    def test_external_detector_graceful_without_keys(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="df-ext-test-") as td:
+            sample = Path(td) / "note.txt"
+            sample.write_text("Plain test note for external adapter.", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k not in ("GPTZERO_API_KEY", "PANGRAM_API_KEY")}
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "detect_external.py"), str(sample), "--json"],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertFalse(data["configured"])
+
 
 if __name__ == "__main__":
     unittest.main()

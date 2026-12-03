@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const file = process.argv[2];
+const argv = process.argv.slice(2);
+const flags = new Set(argv.filter((a) => a.startsWith("--")));
+const positional = argv.filter((a) => !a.startsWith("--"));
+const file = positional[0];
 
 if (!file) {
-  console.error("usage: node scripts/score.mjs <file>");
+  console.error("usage: node scripts/score.mjs <file> [--no-neural] [--external]");
   process.exit(2);
 }
 
@@ -20,13 +23,16 @@ if (!existsSync(target)) {
 const isWindows = process.platform === "win32";
 const bin = (name) =>
   isWindows ? join(root, "node_modules", ".bin", `${name}.cmd`) : join(root, "node_modules", ".bin", name);
+const venvPython = isWindows
+  ? join(root, ".venv", "Scripts", "python.exe")
+  : join(root, ".venv", "bin", "python");
 
-function run(cmd, args) {
+function run(cmd, args, timeout = 120000) {
   return execFileSync(cmd, args, {
     cwd: root,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 120000,
+    timeout,
     shell: isWindows,
     maxBuffer: 20 * 1024 * 1024,
   });
@@ -77,10 +83,55 @@ function avoidAiWriting() {
   }
 }
 
+function neuralDetector() {
+  if (flags.has("--no-neural") || flags.has("--fast")) {
+    return { skipped: "disabled via flag" };
+  }
+  if (!existsSync(venvPython)) {
+    return { skipped: "local neural .venv not installed" };
+  }
+  try {
+    const out = run(venvPython, ["scripts/detect_neural.py", target, "--json"], 300000);
+    const data = JSON.parse(out);
+    if (data.error) return { error: data.error };
+    return {
+      aiProbability: data.aiProbability ?? null,
+      band: data.band ?? null,
+      language: data.language ?? null,
+      device: data.device ?? null,
+      votes: data.votes ?? null,
+      flaggedSentenceCount: data.flaggedSentenceCount ?? null,
+      totalSentenceCount: data.totalSentenceCount ?? null,
+      topFlaggedSentences: (data.topFlaggedSentences ?? []).slice(0, 5),
+    };
+  } catch (err) {
+    return { error: String(err.message ?? err).slice(0, 300) };
+  }
+}
+
+function externalApi() {
+  if (!flags.has("--external") && !process.env.GPTZERO_API_KEY && !process.env.PANGRAM_API_KEY) {
+    return undefined;
+  }
+  try {
+    const py = isWindows ? "python" : "python3";
+    const out = run(py, ["scripts/detect_external.py", target, "--json"], 90000);
+    return JSON.parse(out);
+  } catch (err) {
+    return { error: String(err.message ?? err).slice(0, 300) };
+  }
+}
+
 const result = {
   file: target,
   sloptrim: sloptrim(),
   avoidAiWriting: avoidAiWriting(),
+  neural: neuralDetector(),
 };
+
+const extRes = externalApi();
+if (extRes !== undefined) {
+  result.external = extRes;
+}
 
 console.log(JSON.stringify(result, null, 2));

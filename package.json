@@ -6,6 +6,9 @@
   "description": "Finalize AI-drafted documents into clean, human-sounding, modern .docx files.",
   "scripts": {
     "detect": "avoid-ai-writing",
+    "detect:neural": ".venv/Scripts/python.exe scripts/detect_neural.py",
+    "detect:external": "python scripts/detect_external.py",
+    "gptzero:import": ".venv/Scripts/python.exe scripts/import_gptzero_pdf.py",
     "slop": "python .opencode/skills/sloptrim/scripts/detect.py",
     "slop:clean": "python .opencode/skills/sloptrim/scripts/detect.py --clean",
     "score": "node scripts/score.mjs",

@@ -356,8 +356,10 @@ def audit_docx(
     require_footer: bool = True,
     check_http: bool = False,
     skip_scores: bool = False,
+    skip_neural: bool = False,
     max_aaw: int = 15,
     max_sloptrim: int = 20,
+    max_neural: float = 35.0,
 ) -> dict:
     pillars: dict[str, dict] = {}
 
@@ -401,29 +403,41 @@ def audit_docx(
         "detail": (lnk.stdout or lnk.stderr).strip().splitlines()[-1] if (lnk.stdout or lnk.stderr).strip() else "",
     }
 
-    # 6. Writing signals
+    # 6. Writing signals (regex detectors + local multilingual neural ensemble when available)
     if skip_scores:
         pillars["writing_signals"] = {"ok": True, "skipped": True}
     else:
         node_exe = find_exe("node")
-        sc = run_cmd([node_exe, str(SCORE_MJS), str(path)])
+        score_cmd = [node_exe, str(SCORE_MJS), str(path)]
+        if skip_neural:
+            score_cmd.append("--no-neural")
+        sc = run_cmd(score_cmd)
         try:
             scores = json.loads(sc.stdout)
         except json.JSONDecodeError:
             scores = {"error": (sc.stderr or sc.stdout).strip()[:300]}
         aaw = (scores.get("avoidAiWriting") or {}).get("score")
         st = (scores.get("sloptrim") or {}).get("score")
+        neural = scores.get("neural") or {}
+        neural_prob = neural.get("aiProbability")
         ok = (
             isinstance(aaw, (int, float))
             and aaw <= max_aaw
             and isinstance(st, (int, float))
             and st <= max_sloptrim
         )
+        if not skip_neural and isinstance(neural_prob, (int, float)):
+            ok = ok and (neural_prob <= max_neural)
         pillars["writing_signals"] = {
             "ok": ok,
             "avoidAiWriting": scores.get("avoidAiWriting"),
             "sloptrim": scores.get("sloptrim"),
-            "targets": {"avoidAiWriting": f"<= {max_aaw}", "sloptrim": f"<= {max_sloptrim}"},
+            "neural": neural,
+            "targets": {
+                "avoidAiWriting": f"<= {max_aaw}",
+                "sloptrim": f"<= {max_sloptrim}",
+                "neural": f"<= {max_neural}%",
+            },
         }
 
     overall_ok = all(p["ok"] for p in pillars.values())
@@ -443,8 +457,10 @@ def main() -> int:
     ap.add_argument("--allow-word-rsids", action="store_true")
     ap.add_argument("--no-footer-check", action="store_true")
     ap.add_argument("--skip-scores", action="store_true")
+    ap.add_argument("--skip-neural", action="store_true")
     ap.add_argument("--max-aaw", type=int, default=15)
     ap.add_argument("--max-sloptrim", type=int, default=20)
+    ap.add_argument("--max-neural", type=float, default=35.0)
     args = ap.parse_args()
 
     if not args.docx.is_file():
@@ -458,8 +474,10 @@ def main() -> int:
         require_footer=not args.no_footer_check,
         check_http=args.check_http,
         skip_scores=args.skip_scores,
+        skip_neural=args.skip_neural,
         max_aaw=args.max_aaw,
         max_sloptrim=args.max_sloptrim,
+        max_neural=args.max_neural,
     )
 
     if args.json:
@@ -476,10 +494,16 @@ def main() -> int:
             if name == "writing_signals" and not data.get("skipped"):
                 aaw = data.get("avoidAiWriting") or {}
                 st = data.get("sloptrim") or {}
+                neu = data.get("neural") or {}
                 print(
                     f"         avoid-ai-writing={aaw.get('score')} ({aaw.get('label')}), "
                     f"sloptrim={st.get('score')} ({st.get('band')})"
                 )
+                if isinstance(neu.get("aiProbability"), (int, float)):
+                    print(
+                        f"         neural={neu.get('aiProbability')}% ({neu.get('band')}) "
+                        f"lang={neu.get('language')} votes={neu.get('votes')}"
+                    )
         print("\nOVERALL:", "PASS" if report["ok"] else "FAIL")
     return 0 if report["ok"] else 1
 
