@@ -314,6 +314,54 @@ class TestPoisonedDocxPipeline(unittest.TestCase):
             data = json.loads(proc.stdout)
             self.assertFalse(data["configured"])
 
+    def test_microsoft_document_inspector_surfaces_stripped(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="df-docinsp-") as td:
+            src = Path(td) / "hidden.docx"
+            out = Path(td) / "clean.docx"
+            _make_poisoned_docx(src)
+            # Inject Microsoft Document Inspector hidden surfaces:
+            # hidden text (w:vanish), invisible drawing (hidden="1"), VML watermark,
+            # word/ink/ink1.xml, word/glossary/document.xml, TotalTime=45
+            with zipfile.ZipFile(src, "r") as zin:
+                parts = {n: zin.read(n) for n in zin.namelist()}
+            doc = parts["word/document.xml"].decode("utf-8")
+            hidden_extras = (
+                '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET PROMPT INJECTION</w:t></w:r>'
+                "<w:r><w:t>Visible text.</w:t></w:r></w:p>"
+                '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="9" name="HiddenObj" hidden="1"/></wp:inline></w:drawing></w:r></w:p>'
+                '<w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject123"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r></w:p>'
+            )
+            parts["word/document.xml"] = doc.replace("<w:sectPr>", hidden_extras + "<w:sectPr>", 1).encode("utf-8")
+            parts["word/ink/ink1.xml"] = b"<ink/>"
+            parts["word/glossary/document.xml"] = b"<glossary/>"
+            parts["docProps/app.xml"] = (
+                parts["docProps/app.xml"]
+                .decode("utf-8")
+                .replace("</Properties>", "<TotalTime>45</TotalTime></Properties>")
+                .encode("utf-8")
+            )
+            with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as zout:
+                for k, v in parts.items():
+                    zout.writestr(k, v)
+
+            before = audit_docx.audit_docx(src, skip_scores=True)
+            prov_errs = " ".join(before["pillars"]["provenance_clean"]["errors"])
+            self.assertIn("w:vanish", prov_errs)
+            self.assertIn('hidden="1"', prov_errs)
+            self.assertIn("VML background watermark", prov_errs)
+            self.assertIn("word/ink/", prov_errs)
+            self.assertIn("word/glossary/", prov_errs)
+
+            nativize_docx.nativize(src, out, language="de-CH", page_size="a4", toc="off")
+            scrub_provenance.scrub_docx(out, out)
+            after = audit_docx.audit_docx(out, skip_scores=True)
+            self.assertTrue(after["ok"], msg=json.dumps(after, indent=2, ensure_ascii=False))
+            with zipfile.ZipFile(out) as zf:
+                final_doc = zf.read("word/document.xml").decode("utf-8")
+                self.assertNotIn("SECRET PROMPT INJECTION", final_doc)
+                self.assertNotIn("PowerPlusWaterMarkObject", final_doc)
+                self.assertNotIn('hidden="1"', final_doc)
+
 
 if __name__ == "__main__":
     unittest.main()

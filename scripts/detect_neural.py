@@ -121,9 +121,9 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 DTYPE = torch.float16 if DEVICE == "cuda" else torch.float32
 
 BASE_LM = "Qwen/Qwen2.5-1.5B"
+MODERNBERT_MAGE_MODEL = "GeorgeDrayson/modernbert-ai-detection"
 DESKLIB_MODEL = "desklib/ai-text-detector-v1.01"
 GERMAN_XLMR_MODEL = "HassanHijazi/german-ai-text-xlm-roberta-base"
-MULTI_XLMR_MODEL = "yaya36095/xlm-roberta-text-detector"
 
 
 def free_gpu() -> None:
@@ -333,15 +333,19 @@ def run_zeroshot_forensics(text: str, sentences: list[tuple[int, int, str]]) -> 
     else:
         mean_sp, std_sp, burstiness_cv = ppl, 0.0, 0.0
 
-    # Calibrated multilingual probabilities (empirically verified on DE + EN)
-    ppl_ai_prob = sigmoid((22.0 - ppl) * 0.35) * 100.0
-    lrr_ai_prob = sigmoid((lrr - 1.792) * 48.0) * 100.0
-    top10_ai_prob = sigmoid((top10_pct - 69.5) * 0.45) * 100.0
-    # Flat burstiness is an AI signal when perplexity is also low
-    burst_ai_prob = sigmoid((10.0 - std_sp) * 0.40) * 100.0 if ppl < 24.0 else sigmoid((8.0 - std_sp) * 0.30) * 100.0
+    # Calibrated multilingual probabilities (empirically verified on DE + EN,
+    # prioritizing LRR and high-AI sentence density which resist casual synonym swaps)
+    ppl_ai_prob = sigmoid((23.0 - ppl) * 0.30) * 100.0
+    lrr_ai_prob = sigmoid((lrr - 1.788) * 52.0) * 100.0
+    top10_ai_prob = sigmoid((top10_pct - 69.0) * 0.42) * 100.0
+    flagged_ratio = sum(1 for s in sent_results if s["highImpact"]) / max(len(sent_results), 1)
+    sent_density_prob = sigmoid((flagged_ratio - 0.30) * 8.0) * 100.0
 
     zeroshot_ai_prob = round(
-        0.30 * ppl_ai_prob + 0.35 * lrr_ai_prob + 0.25 * top10_ai_prob + 0.10 * burst_ai_prob,
+        0.42 * lrr_ai_prob
+        + 0.20 * ppl_ai_prob
+        + 0.18 * top10_ai_prob
+        + 0.20 * sent_density_prob,
         1,
     )
 
@@ -355,11 +359,12 @@ def run_zeroshot_forensics(text: str, sentences: list[tuple[int, int, str]]) -> 
         "sentencePplMean": round(mean_sp, 2),
         "sentencePplStd": round(std_sp, 2),
         "burstinessCV": round(burstiness_cv, 3),
+        "flaggedSentenceRatio": round(flagged_ratio * 100.0, 1),
         "componentProbs": {
-            "perplexity": round(ppl_ai_prob, 1),
             "lrr": round(lrr_ai_prob, 1),
+            "perplexity": round(ppl_ai_prob, 1),
             "gltrTop10": round(top10_ai_prob, 1),
-            "burstiness": round(burst_ai_prob, 1),
+            "flaggedSentenceDensity": round(sent_density_prob, 1),
         },
         "aiProbability": zeroshot_ai_prob,
         "sentences": sent_results,
@@ -519,7 +524,8 @@ def main() -> int:
     votes: dict[str, float] = {}
 
     zs_prob: float | None = None
-    cls_probs: list[float] = []
+    mage_prob: float | None = None
+    specialist_prob: float | None = None
 
     if args.mode in ("full", "zeroshot"):
         zs = run_zeroshot_forensics(full_text, sentences)
@@ -529,52 +535,43 @@ def main() -> int:
             votes["qwen_zeroshot"] = zs_prob
 
     if args.mode in ("full", "classifiers"):
+        # ModernBERT-MAGE (8192-token context, trained on modern multi-LLM & edited text)
+        mage_cls = run_seq_classifier(MODERNBERT_MAGE_MODEL, full_text, paragraphs)
+        signals["modernbertMage"] = mage_cls
+        mage_prob = float(mage_cls["aiProbability"])
+        votes["modernbert_mage"] = mage_prob
+
         if lang == "de":
             de_cls = run_seq_classifier(GERMAN_XLMR_MODEL, full_text, paragraphs)
             signals["germanClassifier"] = de_cls
-            votes["german_xlmr"] = de_cls["aiProbability"]
-            cls_probs.append(de_cls["aiProbability"])
-            multi_cls = run_seq_classifier(MULTI_XLMR_MODEL, full_text, paragraphs)
-            signals["multilingualClassifier"] = multi_cls
-            votes["multi_xlmr"] = multi_cls["aiProbability"]
-            cls_probs.append(multi_cls["aiProbability"])
+            specialist_prob = float(de_cls["aiProbability"])
+            votes["german_xlmr"] = specialist_prob
         elif lang == "en":
             en_cls = run_desklib(full_text, paragraphs)
             signals["englishClassifier"] = en_cls
-            votes["desklib_deberta"] = en_cls["aiProbability"]
-            cls_probs.append(en_cls["aiProbability"])
-            multi_cls = run_seq_classifier(MULTI_XLMR_MODEL, full_text, paragraphs)
-            signals["multilingualClassifier"] = multi_cls
-            votes["multi_xlmr"] = multi_cls["aiProbability"]
-            cls_probs.append(multi_cls["aiProbability"])
-        else:
-            multi_cls = run_seq_classifier(MULTI_XLMR_MODEL, full_text, paragraphs)
-            signals["multilingualClassifier"] = multi_cls
-            votes["multi_xlmr"] = multi_cls["aiProbability"]
-            cls_probs.append(multi_cls["aiProbability"])
+            specialist_prob = float(en_cls["aiProbability"])
+            votes["desklib_deberta"] = specialist_prob
 
-    # Combine zero-shot forensics (cannot be fooled by simple buzzword removal)
-    # with trained classifiers (catch adversarial paraphrases & overt AI patterns).
-    cls_max = max(cls_probs) if cls_probs else None
-    cls_avg = (sum(cls_probs) / len(cls_probs)) if cls_probs else None
-
-    if zs_prob is not None and cls_max is not None and cls_avg is not None:
-        # High-recall fusion: zero-shot probability forensics is primary (0.75),
-        # trained classifiers reinforce (0.25), and if EITHER zero-shot OR a
-        # language-matched classifier is strongly confident (>= 80%), never dilute it away.
-        blended = 0.75 * zs_prob + 0.25 * cls_avg
-        if zs_prob >= 80.0:
-            ensemble_prob = max(blended, zs_prob * 0.96)
-        elif cls_max >= 85.0:
-            ensemble_prob = max(blended, 0.50 * zs_prob + 0.50 * cls_max)
-        else:
-            ensemble_prob = blended
+    # Strict, non-diluting fusion:
+    # - Primary: Qwen2.5 zero-shot forensics (LRR + PPL + GLTR + sentence density)
+    #   paired with ModernBERT-MAGE (catches rewritten/paraphrased AI prose).
+    # - Specialist classifiers (Desklib / German XLM-R) escalate upward when they
+    #   fire strongly (>= 60%), but older models never dilute away a positive signal.
+    if zs_prob is not None and mage_prob is not None:
+        base_prob = 0.55 * zs_prob + 0.45 * mage_prob
+        # If either primary detector is strongly confident (>= 75%), don't let the other mask it
+        if max(zs_prob, mage_prob) >= 75.0:
+            base_prob = max(base_prob, 0.70 * max(zs_prob, mage_prob) + 0.30 * min(zs_prob, mage_prob))
     elif zs_prob is not None:
-        ensemble_prob = zs_prob
-    elif cls_avg is not None:
-        ensemble_prob = cls_avg
+        base_prob = zs_prob
+    elif mage_prob is not None:
+        base_prob = mage_prob
     else:
-        ensemble_prob = 0.0
+        base_prob = 0.0
+
+    ensemble_prob = base_prob
+    if specialist_prob is not None and specialist_prob >= 60.0:
+        ensemble_prob = max(ensemble_prob, 0.55 * ensemble_prob + 0.45 * specialist_prob)
 
     ensemble_prob = round(min(100.0, max(0.0, ensemble_prob)), 1)
 

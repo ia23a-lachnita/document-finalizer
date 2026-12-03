@@ -307,6 +307,10 @@ def audit_provenance(path: Path, *, allow_word_rsids: bool = False) -> list[str]
                 errors.append(f"forbidden thumbnail part: {n}")
             elif low == "word/people.xml":
                 errors.append("forbidden word/people.xml present")
+            elif low.startswith("word/ink/"):
+                errors.append(f"forbidden ink annotation part: {n}")
+            elif low.startswith("word/glossary/"):
+                errors.append(f"forbidden glossary part: {n}")
 
         if "docProps/core.xml" in names:
             core = zf.read("docProps/core.xml").decode("utf-8", errors="replace")
@@ -335,6 +339,13 @@ def audit_provenance(path: Path, *, allow_word_rsids: bool = False) -> list[str]
                     errors.append(f"{n}: contains XML comment(s)")
                 if low == "word/document.xml" and re.search(r"<w:(?:ins|del)\b", txt):
                     errors.append("word/document.xml contains unaccepted tracked changes (w:ins/w:del)")
+                if low.startswith("word/") and not low.endswith(".rels"):
+                    if re.search(r"<w:(?:vanish|webHidden)\b", txt):
+                        errors.append(f"{n}: contains Microsoft Document Inspector hidden text (w:vanish/w:webHidden)")
+                    if re.search(r'<w:drawing\b[^>]*>(?:(?!</w:drawing>).)*?\bhidden="1"', txt, re.S):
+                        errors.append(f"{n}: contains invisible drawing object (hidden=\"1\")")
+                    if re.search(r"PowerPlusWaterMarkObject|WordPictureWatermark", txt, re.I):
+                        errors.append(f"{n}: contains VML background watermark")
                 if not allow_word_rsids and low.startswith("word/") and re.search(r'\bw:rsid[A-Za-z]*="', txt):
                     errors.append(f"{n}: contains forensic w:rsid* attribute(s)")
 

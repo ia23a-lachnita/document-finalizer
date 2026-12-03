@@ -36,7 +36,15 @@ try {
         foreach ($footer in $section.Footers) { $footer.Range.Fields.Update() | Out-Null }
         foreach ($header in $section.Headers) { $header.Range.Fields.Update() | Out-Null }
     }
-    # Clear personal information Word would otherwise stamp into the file.
+    # Run Microsoft Word's built-in Document Inspector cleaners (wdRDI* constants)
+    # without touching clean page-number footers:
+    # 1=Comments, 2=Revisions, 3=Versions, 4=RemovePersonalInformation,
+    # 5=EmailHeader, 6=RoutingSlip, 7=SendForReview, 8=DocumentProperties,
+    # 9=Template, 10=DocumentWorkspace, 11=InkAnnotations, 14=ServerProperties,
+    # 15=ManagementPolicy, 16=ContentType, 17=TaskpaneWebExtensions
+    foreach ($rdi in @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17)) {
+        try { $doc.RemoveDocumentInformation($rdi) } catch { }
+    }
     $doc.RemovePersonalInformation = $true
     if ($dest -ieq $src) {
         $doc.Save()

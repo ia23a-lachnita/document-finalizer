@@ -94,9 +94,9 @@ npm test
 |---|---|---|
 | `avoid-ai-writing` | <= 15 | minimal English rule/stylometric AI signals |
 | `sloptrim` | <= 20 | clean / light tells |
-| `neural` (`scripts/detect_neural.py`) | <= 35% | multilingual GPU forensics (`Qwen2.5-1.5B` PPL + DetectLLM LRR + GLTR Top-10% + burstiness + DeBERTa/XLM-R classifiers) with per-sentence heatmap |
+| `neural` (`scripts/detect_neural.py`) | <= 35% | multilingual GPU forensics (`Qwen2.5-1.5B` PPL + DetectLLM LRR + GLTR Top-10% + sentence density + `ModernBERT-MAGE` + DeBERTa/XLM-R specialists) with per-sentence heatmap |
 
-All three run locally (no upload, no API key required; model weights auto-cache to `HF_HOME` or `D:\hf-cache` with a 15 GB free-space guard, Windows `BelowNormal` priority, and sequential `float16` VRAM cleanup). Optional official REST API hooks (`GPTZERO_API_KEY`, `PANGRAM_API_KEY`) are supported in `scripts/detect_external.py`, and exported GPTZero PDF reports can be ingested with `scripts/import_gptzero_pdf.py`.
+All three run locally (no upload, no API key required; model weights auto-cache to `HF_HOME` or `D:\hf-cache` with a 15 GB free-space guard, Windows `BelowNormal` priority, and sequential `float16` VRAM cleanup). Optional official REST API hooks (`GPTZERO_API_KEY`, `PANGRAM_API_KEY`) are supported in `scripts/detect_external.py`, and exported GPTZero or Copyleaks PDF reports can be ingested with `scripts/import_gptzero_pdf.py`.
 
 ```powershell
 npx avoid-ai-writing draft.md

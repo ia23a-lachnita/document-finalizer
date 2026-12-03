@@ -108,10 +108,14 @@ All skills live in `.opencode/skills/` and load on startup.
    to printable width, theme-font charts, localized `PAGE`/`NUMPAGES` footer,
    auto TOC, `compatibilityMode 15`).
 6. Zero-trace provenance scrub & audit: `scripts/scrub_provenance.py` removes all
-   C2PA/EXIF/XMP/PNG-tEXt media metadata, `customXml/`, `webextensions/`,
-   `docProps/custom.xml`, creator/generator fields, thumbnails, XML comments, and
-   forensic `w:rsid*` attributes. Finish with `scripts/audit_docx.py` (all 6 pillars
-   must pass) and `docx render` visual inspection.
+   Microsoft Word Document Inspector surfaces (`w:vanish`/`w:webHidden` hidden text,
+   `hidden="1"` invisible drawings, VML background watermarks, `word/ink/`,
+   `word/glossary/`, `w:attachedTemplate`, `TotalTime`, `customXml/`,
+   `webextensions/`, `docProps/custom.xml`, creator/generator fields, thumbnails,
+   XML comments, forensic `w:rsid*` attributes) plus C2PA/EXIF/XMP/PNG-tEXt media
+   metadata (and `scripts/word_refresh.ps1` runs Word COM `RemoveDocumentInformation`
+   when `--word-refresh` is passed). Finish with `scripts/audit_docx.py` (all 6
+   pillars must pass) and `docx render` visual inspection.
 
 Deliver `output/<name>.docx` with `working/<name>.report.md`.
 

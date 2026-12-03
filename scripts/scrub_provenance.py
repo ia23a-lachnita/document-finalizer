@@ -33,6 +33,20 @@ from sanitize_text import sanitize_docx_chars  # noqa: E402
 _XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 _RSID_ATTR_RE = re.compile(r'\s+(?:w:rsid[A-Za-z]*|w14:paraId|w14:textId)="[^"]*"')
 _RSIDS_BLOCK_RE = re.compile(r"<w:rsids\b.*?</w:rsids>|<w:rsids\b[^>]*/>", re.S)
+_ATTACHED_TMPL_RE = re.compile(r"<w:attachedTemplate\b[^>]*/>")
+_BACKGROUND_RE = re.compile(r"<w:background\b[^>]*/>|<w:background\b.*?</w:background>", re.S)
+_VANISH_RUN_RE = re.compile(
+    r"<w:r\b[^>]*>\s*<w:rPr>(?:(?!</w:rPr>).)*?<w:(?:vanish|webHidden)\b[^>]*/>.*?</w:r>",
+    re.S,
+)
+_HIDDEN_DRAWING_RE = re.compile(
+    r'<w:drawing\b[^>]*>(?:(?!</w:drawing>).)*?\bhidden="1".*?</w:drawing>',
+    re.S,
+)
+_VML_WATERMARK_RE = re.compile(
+    r"<w:pict\b[^>]*>(?:(?!</w:pict>).)*?(?:PowerPlusWaterMarkObject|WordPictureWatermark).*?</w:pict>",
+    re.S | re.I,
+)
 
 _CORE_SCRUB_TAGS = (
     "dc:creator",
@@ -104,7 +118,12 @@ def _deep_ooxml_hygiene(src: Path, dest: Path, *, keep_comments: bool) -> list[s
         name = info.filename
         low = name.lower()
 
-        if low.startswith("docprops/thumbnail") or low == "word/people.xml":
+        if (
+            low.startswith("docprops/thumbnail")
+            or low == "word/people.xml"
+            or low.startswith("word/ink/")
+            or low.startswith("word/glossary/")
+        ):
             actions.append(f"drop {name}")
             continue
         if not keep_comments and low in _DROP_COMMENT_PARTS:
@@ -120,15 +139,38 @@ def _deep_ooxml_hygiene(src: Path, dest: Path, *, keep_comments: bool) -> list[s
             if n_cmt:
                 actions.append(f"strip {n_cmt} XML comment(s) in {name}")
 
-            # Strip forensic edit-session rsid/paraId attributes.
+            # Strip forensic edit-session rsid/paraId attributes and Microsoft
+            # Document Inspector hidden surfaces (vanished text, hidden drawings,
+            # VML watermarks, document backgrounds, attached template paths).
             if low.startswith("word/") and not low.endswith(".rels"):
                 text, n_rsid = _RSID_ATTR_RE.subn("", text)
                 if n_rsid:
                     actions.append(f"strip {n_rsid} rsid/paraId attr(s) in {name}")
+                text, n_van = _VANISH_RUN_RE.subn("", text)
+                if n_van:
+                    actions.append(f"strip {n_van} hidden/vanished text run(s) in {name}")
+                text, n_hd = _HIDDEN_DRAWING_RE.subn("", text)
+                if n_hd:
+                    actions.append(f"strip {n_hd} invisible drawing object(s) in {name}")
+                text, n_wm = _VML_WATERMARK_RE.subn("", text)
+                if n_wm:
+                    actions.append(f"strip {n_wm} VML watermark(s) in {name}")
+                if n_van or n_hd or n_wm:
+                    # Clean up empty runs/paragraphs left behind after stripping hidden elements
+                    text = re.sub(r"<w:r\b[^>]*>(?:\s*<w:rPr>.*?</w:rPr>)?\s*</w:r>", "", text, flags=re.S)
+                    if low == "word/document.xml":
+                        text = re.sub(r"<w:p\b[^>]*>(?:\s*<w:pPr>(?:(?!</w:pPr>).)*?</w:pPr>)?\s*</w:p>", "", text, flags=re.S)
+                if low == "word/document.xml":
+                    text, n_bg = _BACKGROUND_RE.subn("", text)
+                    if n_bg:
+                        actions.append("strip w:background in word/document.xml")
                 if low == "word/settings.xml":
                     text, n_rb = _RSIDS_BLOCK_RE.subn("", text)
                     if n_rb:
                         actions.append("strip w:rsids block in word/settings.xml")
+                    text, n_at = _ATTACHED_TMPL_RE.subn("", text)
+                    if n_at:
+                        actions.append("strip w:attachedTemplate in word/settings.xml")
 
             # Clean docProps/core.xml.
             if low == "docprops/core.xml":
@@ -145,6 +187,12 @@ def _deep_ooxml_hygiene(src: Path, dest: Path, *, keep_comments: bool) -> list[s
             if low == "docprops/app.xml":
                 for tag in _APP_SCRUB_TAGS:
                     text = _blank_xml_tag(text, tag)
+                text = re.sub(
+                    r"(<TotalTime\b[^>]*>).*?(</TotalTime>)",
+                    r"\g<1>0\g<2>",
+                    text,
+                    flags=re.S,
+                )
                 if "<AppVersion" in text:
                     text = re.sub(
                         r"(<AppVersion\b[^>]*>).*?(</AppVersion>)",
