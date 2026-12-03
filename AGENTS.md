@@ -53,13 +53,19 @@ These are standing requirements, not optional checks.
 ## Command
 
 ```powershell
-python scripts\prepare.py "<path-or-text>"   # ingest + task brief
-node scripts\score.mjs "<file>"              # both free detectors
-python scripts\build_docx.py SOURCE OUT.docx # create + modernize + validate
-python scripts\upgrade_docx.py OUT.docx      # force compatibilityMode 15
-python scripts\check_links.py OUT.docx --http # relationships + live URLs
+python scripts\prepare.py "<path-or-text>"     # ingest + task brief
+node scripts\score.mjs "<file>"                # both free detectors
+python scripts\sanitize_text.py SOURCE --check # sharp-s, niche Unicode, invisibles
+python scripts\build_docx.py SOURCE OUT.docx --force --language en-GB
+                                               # sanitize + build + nativize + scrub + validate
+python scripts\nativize_docx.py OUT.docx       # Word built-in styles, Table Grid, footer, compat 15
+python scripts\scrub_provenance.py OUT.docx --in-place # zero watermarks/C2PA/EXIF/rsids
+python scripts\upgrade_docx.py OUT.docx        # force compatibilityMode 15
+python scripts\check_links.py OUT.docx --http  # relationships + live URLs
+python scripts\audit_docx.py OUT.docx          # 6-pillar release gate (all must pass)
 docx validate OUT.docx
-docx render OUT.docx                         # if Word/LibreOffice is available
+docx render OUT.docx                           # visual verification via Word/LibreOffice
+npm test                                       # automated pipeline unit tests
 ```
 
 ## Skills in this repo
@@ -82,25 +88,44 @@ All skills live in `.opencode/skills/` and load on startup.
 
 1. Intake: path -> copy to `working/`; text -> `working/input.md`. Also copy any
    `input/*PROMPT_TO_AI*.md` task brief into `working/` and read it before scoring.
-2. Baseline: `sloptrim` + `avoid-ai-writing` + `inspect_file.py`, saved to the report.
+2. Baseline: `sloptrim` + `avoid-ai-writing` + `inspect_file.py` + `audit_docx.py`,
+   saved to the report.
 3. Content loop: `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-score each pass.
    Target `avoid-ai-writing <= 15` and `sloptrim <= 20`; max 4 passes.
-4. Provenance: `clean-user-facing-text` or the watermark service.
-5. Format: rebuild from Markdown or edit in place; built-in styles only.
-6. Modernize: `compatibilityMode 15`; validate; render; confirm facts unchanged.
+4. Character hygiene: `scripts/sanitize_text.py` enforces zero sharp-s (`ß`/`ẞ`,
+   unless `--allow-eszett`), zero niche Unicode (em/en dashes, arrows, emojis,
+   curly quotes, middle dots, checkboxes, ligatures), and zero invisible/homoglyph chars.
+5. Format & nativize: `scripts/build_docx.py` builds on `empty_default_word_template.docx`
+   via `scripts/nativize_docx.py` (Word built-in styles only, `TableGrid` with
+   repeating header & `cantSplit`, `Caption` for figures/tables, visuals clamped
+   to printable width, theme-font charts, localized `PAGE`/`NUMPAGES` footer,
+   auto TOC, `compatibilityMode 15`).
+6. Zero-trace provenance scrub & audit: `scripts/scrub_provenance.py` removes all
+   C2PA/EXIF/XMP/PNG-tEXt media metadata, `customXml/`, `webextensions/`,
+   `docProps/custom.xml`, creator/generator fields, thumbnails, XML comments, and
+   forensic `w:rsid*` attributes. Finish with `scripts/audit_docx.py` (all 6 pillars
+   must pass) and `docx render` visual inspection.
 
 Deliver `output/<name>.docx` with `working/<name>.report.md`.
 
 ## Formatting rules
 
 - Built-in Word styles only: `Title`, `Subtitle`, `Heading 1-3`, `Normal`,
-  `List Bullet`, `List Number`, `Quote`, `Caption`, `Table Grid`.
-- Calibri 11pt body, theme heading fonts, no custom fonts or one-off colours.
-- Headings carry `OutlineLevel`; lists use real numbering; captions use fields.
+  `List Paragraph` (Word default bullets/numbers), `Quote`, `Caption`, `Table Grid`,
+  `Header`, `Footer`, `TOCHeading`, `TOC1-3`.
+- Word theme fonts (Calibri or Aptos, 11pt body), no custom fonts, no direct
+  run colors, no cell/paragraph shading, no fake callout boxes.
+- Tables use `TableGrid` with `w:tblHeader` and `w:cantSplit`; visuals fit within
+  printable margins; embedded charts use theme fonts only.
+- Headings carry `OutlineLevel` without skipping levels; lists use real numbering;
+  figure captions go below, table captions go above (`Caption` style).
+- Character hygiene: zero sharp-s (`ß`/`ẞ` -> `ss`/`SS`), zero niche Unicode
+  (em/en dashes, arrows, emojis, curly quotes, fancy bullets, checkboxes, ligatures),
+  zero invisible Unicode or homoglyphs.
 - Page footer with native `PAGE`/`NUMPAGES` fields, localized to the document
-  language (`Page X of Y`, `Seite X von Y`); TOC for documents over ~3 pages.
+  language (`Page X of Y`, `Seite X von Y`); TOC for documents over ~1,200 words.
 - No empty paragraphs as spacing; no typed heading numbers or fake bullets.
-- `docx validate` must pass; compatibility mode must be 15.
+- `scripts/audit_docx.py` and `docx validate` must pass; compatibility mode must be 15.
 
 ## Environment
 

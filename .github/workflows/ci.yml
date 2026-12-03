@@ -32,6 +32,9 @@ jobs:
       - name: Check environment
         run: npm run check
 
+      - name: Run pipeline tests
+        run: npm test
+
       - name: Score a sample document
         run: |
           printf '%s\n' 'In today’s rapidly evolving landscape, we delve into a robust tapestry of seamless solutions.' > sample.txt

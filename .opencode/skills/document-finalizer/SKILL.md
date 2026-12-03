@@ -95,20 +95,25 @@ Apply the content skills in this order, then re-score:
 If the input is a contract, form, dataset or technical spec, use targeted fixes
 instead of a full rewrite. Never rewrite text that has legal meaning.
 
-## Step 3 - Provenance pass
+## Step 3 - Character hygiene & provenance pass
 
-Text, self-contained:
+Enforce zero sharp-s (`ß`/`ẞ` -> `ss`/`SS`, unless `--allow-eszett`), zero niche
+Unicode (em/en dashes, arrows, emojis, curly quotes, middle dots, checkboxes,
+ligatures), and zero invisible/homoglyph characters:
 
 ```powershell
-python .opencode\skills\clean-user-facing-text\scripts\inspect_text.py "working\<file>"
-python .opencode\skills\clean-user-facing-text\scripts\clean_text.py "working\<file>" -o "working\<file>.clean" --stats
+python scripts\sanitize_text.py "working\<file>" --check
+python scripts\sanitize_text.py "working\<file>" -o "working\<file>.clean"
 ```
 
-Containers (.docx, .pptx, .xlsx, .pdf, images):
+For `.docx` deliverables, `scripts/build_docx.py` automatically runs both
+`scripts/nativize_docx.py` and `scripts/scrub_provenance.py` (which invokes
+`vendor/watermarks-remover` on embedded media C2PA/EXIF/XMP/PNG-tEXt, `customXml/`,
+`word/webextensions/`, `docProps/`, plus strips thumbnails, XML comments, forensic
+`w:rsid*` hashes, and runs strict character sanitization). Standalone:
 
 ```powershell
-npm run watermarks:serve
-python vendor\watermarks-remover\service\scripts\clean_file.py "working\<file>" -o "working\<file>.clean"
+python scripts\scrub_provenance.py "output\<name>.docx" --in-place
 ```
 
 Only clean content the user owns or is authorized to edit. This removes invisible
@@ -116,18 +121,22 @@ Unicode, docx custom properties, C2PA/EXIF/XMP metadata and similar surfaces. It
 not remove statistical token watermarks without a rewrite backend; the content loop
 above is what handles those.
 
-## Step 4 - Build the .docx
+## Step 4 - Build the Word-native .docx
 
 ### New document, or clean rebuild
 
-Write the final prose as Markdown, then build with the standard template:
+Write the final prose as Markdown, then build with the automated native pipeline:
 
 ```powershell
-python scripts\build_docx.py "working\final.md" "output\<name>.docx" --force
+python scripts\build_docx.py "working\final.md" "output\<name>.docx" --force --language en-GB
 ```
 
-`build_docx.py` creates the file, forces **compatibilityMode 15** (modern Word, no
-"Compatibility Mode" banner or convert prompt), then runs `docx validate`.
+`build_docx.py` sanitizes the source, creates the package, transplants Word's
+built-in styles/theme (`empty_default_word_template.docx`) via `nativize_docx.py`
+(`Title`, `Subtitle`, `Heading 1-3`, `Normal`, `List Paragraph`, `Quote`, `Caption`,
+`TableGrid` with repeating header & `cantSplit`, margin-clamped visuals, theme-font
+charts, localized `PAGE`/`NUMPAGES` footer, auto TOC, `compatibilityMode 15`), runs
+`scrub_provenance.py`, and validates with `docx validate`.
 
 ### Existing .docx
 
@@ -180,10 +189,13 @@ Additional rules:
 
 ## Step 5 - Verify and deliver
 
+Run the unified 6-pillar release gate (`docx validate`, Word-native formatting,
+character & sharp-s hygiene, zero watermark/provenance traces, hyperlinks, and
+writing scores), then render pages visually:
+
 ```powershell
-node scripts\score.mjs "output\<name>.docx"
-python scripts\upgrade_docx.py "output\<name>.docx"
-docx validate "output\<name>.docx"
+python scripts\audit_docx.py "output\<name>.docx"
+python scripts\check_links.py "output\<name>.docx" --http
 docx render "output\<name>.docx"      # if Word or LibreOffice is installed
 ```
 
@@ -191,9 +203,10 @@ Check:
 
 - Facts, numbers, names, citations and placeholders unchanged.
 - No fabricated claims; unresolved claims listed.
+- `audit_docx.py` returns `OVERALL: PASS` across all 6 pillars.
 - Final scores recorded; target met or residual explained.
-- `inspect_file.py` reports no provenance surfaces.
-- Compatibility mode is 15; `docx validate` passes; pages render correctly.
+- Zero sharp-s (`ß`/`ẞ`), zero niche Unicode, zero watermark/C2PA/EXIF/rsid traces.
+- Compatibility mode is 15; `docx validate` passes; rendered pages inspected cleanly.
 - Original input untouched.
 
 Deliver `output/<name>.docx` plus `working/<name>.report.md`.

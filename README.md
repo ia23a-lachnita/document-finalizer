@@ -22,13 +22,23 @@ Mode" or asking to convert.
 3. **Revise** - runs `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-scoring
    after every pass, until `avoid-ai-writing <= 15` and `sloptrim <= 20` or four
    passes have run. Facts, citations, numbers and quotes are preserved.
-4. **Strip provenance** - removes invisible Unicode, docx custom properties,
-   C2PA/EXIF/XMP metadata and similar marks.
-5. **Build Word** - creates or rebuilds a `.docx` with built-in styles only
-   (`Title`, `Heading 1-3`, `Normal`, `List Bullet`, `List Number`, `Quote`,
-   `Caption`, `Table Grid`), Calibri body text, real headings and lists.
-6. **Verify** - `docx validate`, final score, hyperlink and external-relationship
-   check, visual render when Word/LibreOffice is available, and a written report.
+4. **Character hygiene** - `scripts/sanitize_text.py` enforces zero sharp-s
+   (`ß`/`ẞ` -> `ss`/`SS`), zero niche Unicode (em/en dashes, arrows, emojis,
+   curly quotes, middle dots, checkboxes, ligatures), and zero invisible or
+   homoglyph characters.
+5. **Build Word-native** - `scripts/build_docx.py` + `scripts/nativize_docx.py`
+   builds on Word's native template (`empty_default_word_template.docx`) with
+   built-in styles only (`Title`, `Subtitle`, `Heading 1-3`, `Normal`,
+   `List Paragraph`, `Quote`, `Caption`, `Table Grid`, `Footer`), repeating
+   table headers, `cantSplit` rows, margin-clamped visuals, theme-font charts,
+   localized `PAGE`/`NUMPAGES` footers, and `compatibilityMode 15`.
+6. **Zero-trace provenance scrub** - `scripts/scrub_provenance.py` strips
+   invisible Unicode, `docProps` creator/generator fields, `customXml/`,
+   `word/webextensions/`, embedded image C2PA/EXIF/XMP/PNG-tEXt chunks,
+   thumbnails, XML comments, and forensic `w:rsid*` hashes.
+7. **Audit & verify** - `scripts/audit_docx.py` runs the 6-pillar release gate
+   (`docx validate`, Word-native formatting, character hygiene, zero provenance,
+   hyperlinks, and detector scores), followed by `docx render` visual review.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and stage contract.
 
@@ -71,10 +81,11 @@ Or drive the steps yourself:
 ```powershell
 python scripts\prepare.py "input\report.docx"
 node scripts\score.mjs "working\report.docx"
-python scripts\build_docx.py "working\final.md" "output\report.docx" --force
-python scripts\upgrade_docx.py "output\report.docx"
+python scripts\build_docx.py "working\final.md" "output\report.docx" --force --language de-CH
 python scripts\check_links.py "output\report.docx" --http
-docx validate "output\report.docx"
+python scripts\audit_docx.py "output\report.docx"
+docx render "output\report.docx"
+npm test
 ```
 
 ## Detector targets

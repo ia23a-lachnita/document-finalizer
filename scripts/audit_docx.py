@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Strict 6-pillar quality & provenance audit for finalized .docx files.
+
+Verifies:
+  1. OOXML validity (`docx validate`)
+  2. Word-native formatting (built-in styles only, Table Grid, no direct fonts/
+     colors/shading, no skipped headings, no empty spacer paragraphs, no manual
+     bullets, visuals within margins, theme-font charts, native footer, compat 15)
+  3. Character & sharp-s hygiene (0 sharp s, 0 niche Unicode, 0 invisible chars,
+     0 exotic spaces, 0 homoglyphs across body, headers, footers, notes, charts)
+  4. Zero watermark & provenance traces (inspect_file.py clean, no customXml,
+     no webextensions, clean docProps, no embedded media metadata, no generator
+     markers, no unaccepted tracked changes)
+  5. Hyperlinks & bookmarks (`check_links.py`)
+  6. Natural writing signals (`score.mjs`: avoid-ai-writing <= 15, sloptrim <= 20)
+
+Usage:
+  python scripts/audit_docx.py OUT.docx [--json] [--check-http] [--allow-eszett]
+         [--skip-scores] [--max-aaw 15] [--max-sloptrim 20]
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+INSPECT_FILE = ROOT / "vendor" / "watermarks-remover" / "service" / "scripts" / "inspect_file.py"
+CHECK_LINKS = ROOT / "scripts" / "check_links.py"
+SCORE_MJS = ROOT / "scripts" / "score.mjs"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sanitize_text import inspect_docx_chars  # noqa: E402
+
+BUILTIN_P_STYLES = frozenset(
+    {
+        "Normal",
+        "Title",
+        "Subtitle",
+        "Heading1",
+        "Heading2",
+        "Heading3",
+        "Heading4",
+        "Heading5",
+        "Heading6",
+        "Heading7",
+        "Heading8",
+        "Heading9",
+        "ListParagraph",
+        "ListBullet",
+        "ListNumber",
+        "Quote",
+        "IntenseQuote",
+        "Caption",
+        "NoSpacing",
+        "Header",
+        "Footer",
+        "TOCHeading",
+        "TOC1",
+        "TOC2",
+        "TOC3",
+        "FootnoteText",
+        "EndnoteText",
+    }
+)
+BUILTIN_R_STYLES = frozenset(
+    {
+        "DefaultParagraphFont",
+        "Hyperlink",
+        "FollowedHyperlink",
+        "Strong",
+        "Emphasis",
+        "IntenseEmphasis",
+        "IntenseReference",
+        "FootnoteReference",
+        "EndnoteReference",
+        "Heading1Char",
+        "Heading2Char",
+        "Heading3Char",
+        "TitleChar",
+        "SubtitleChar",
+        "QuoteChar",
+        "HeaderChar",
+        "FooterChar",
+    }
+)
+BUILTIN_TBL_STYLES = frozenset({"TableGrid", "TableNormal"})
+
+MEDIA_AND_META_FORBIDDEN_MARKERS = (
+    b"c2pa",
+    b"jumb",
+    b"trainedalgorithmicmedia",
+    b"openai",
+    b"chatgpt",
+    b"anthropic",
+    b"claude",
+    b"gemini",
+    b"synthid",
+    b"midjourney",
+    b"dall-e",
+    b"stable diffusion",
+    b"comfyui",
+    b"automatic1111",
+    b"pandoc",
+    b"python-docx",
+    b"bun-docx",
+)
+
+MANUAL_BULLET_RE = re.compile(r"^\s*(?:[-*+]\s+\S|\u2022\s*\S)")
+
+
+def find_exe(name: str) -> str:
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        for cand in (f"{name}.cmd", f"{name}.exe", f"{name}.bat", name):
+            p = Path(directory) / cand
+            if p.is_file():
+                return str(p)
+    return shutil.which(name) or name
+
+
+def run_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    exe = cmd[0].lower()
+    if os.name == "nt" and exe.endswith((".cmd", ".bat")):
+        cmd = ["cmd", "/c", *cmd]
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
+
+
+def _strip_tables(body: str) -> str:
+    return re.sub(r"<w:tbl\b[^>]*>.*?</w:tbl>", "", body, flags=re.S)
+
+
+def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
+    errors: list[str] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        if "word/document.xml" not in names or "word/styles.xml" not in names or "word/settings.xml" not in names:
+            return ["missing required OOXML part (document.xml, styles.xml, or settings.xml)"]
+
+        doc_xml = zf.read("word/document.xml").decode("utf-8", errors="replace")
+        styles_xml = zf.read("word/styles.xml").decode("utf-8", errors="replace")
+        settings_xml = zf.read("word/settings.xml").decode("utf-8", errors="replace")
+
+        # 1. compatibilityMode == 15
+        cm = re.search(r'<w:compatSetting\b[^>]*w:name="compatibilityMode"[^>]*w:val="(\d+)"', settings_xml)
+        if not cm or cm.group(1) != "15":
+            errors.append(f"compatibilityMode is {cm.group(1) if cm else 'missing'} (expected 15)")
+
+        # 2. Defined & built-in styles only
+        defined_styles = set(re.findall(r'<w:style\b[^>]*w:styleId="([^"]+)"', styles_xml))
+        used_p = sorted(set(re.findall(r'<w:pStyle\s+w:val="([^"]+)"', doc_xml)))
+        used_r = sorted(set(re.findall(r'<w:rStyle\s+w:val="([^"]+)"', doc_xml)))
+        used_t = sorted(set(re.findall(r'<w:tblStyle\s+w:val="([^"]+)"', doc_xml)))
+
+        for st in used_p:
+            if st not in BUILTIN_P_STYLES:
+                errors.append(f"non-built-in paragraph style used: {st}")
+            elif st not in defined_styles:
+                errors.append(f"paragraph style referenced but undefined in styles.xml: {st}")
+        for st in used_r:
+            if st not in BUILTIN_R_STYLES:
+                errors.append(f"non-built-in character style used: {st}")
+            elif st not in defined_styles:
+                errors.append(f"character style referenced but undefined in styles.xml: {st}")
+        for st in used_t:
+            if st not in BUILTIN_TBL_STYLES:
+                errors.append(f"non-built-in table style used: {st}")
+            elif st not in defined_styles:
+                errors.append(f"table style referenced but undefined in styles.xml: {st}")
+
+        # 3. Direct formatting leaks in runs & paragraphs
+        run_rprs = re.findall(r"(?<=<w:r>)<w:rPr>(.*?)</w:rPr>", doc_xml, re.S)
+        if any("<w:rFonts" in r for r in run_rprs):
+            errors.append("direct custom font (w:rFonts) found in document body runs")
+        if any("<w:color" in r for r in run_rprs):
+            errors.append("direct custom color (w:color) found in document body runs")
+        if any("<w:highlight" in r for r in run_rprs):
+            errors.append("direct highlight (w:highlight) found in document body runs")
+        if any("<w:shd" in r for r in run_rprs):
+            errors.append("direct run shading (w:shd) found in document body runs")
+        if any("<w:sz " in r or "<w:szCs " in r for r in run_rprs):
+            errors.append("direct font size (w:sz) found in document body runs")
+
+        pprs = re.findall(r"<w:pPr>(.*?)</w:pPr>", doc_xml, re.S)
+        if any("<w:shd" in p for p in pprs):
+            errors.append("direct paragraph shading (w:shd) found in document body")
+        if any("<w:pBdr" in p for p in pprs):
+            errors.append("direct paragraph border (w:pBdr) found in document body")
+
+        # 4. Tables: must use TableGrid, no direct borders/shading, cantSplit, tblHeader
+        tables = re.findall(r"<w:tbl\b[^>]*>.*?</w:tbl>", doc_xml, re.S)
+        for idx, tbl in enumerate(tables, 1):
+            if '<w:tblStyle w:val="TableGrid"/>' not in tbl:
+                errors.append(f"table {idx}: missing built-in TableGrid style")
+            if "<w:tblBorders>" in tbl:
+                errors.append(f"table {idx}: direct w:tblBorders override present")
+            if "<w:tcBorders>" in tbl:
+                errors.append(f"table {idx}: direct w:tcBorders override present")
+            if re.search(r"<w:shd\b", tbl):
+                errors.append(f"table {idx}: direct cell/table shading (w:shd) present")
+            rows = re.findall(r"<w:tr\b[^>]*>.*?</w:tr>", tbl, re.S)
+            if len(rows) >= 2 and "<w:tblHeader" not in rows[0]:
+                errors.append(f"table {idx}: multi-row table missing repeating w:tblHeader on header row")
+            if any("<w:cantSplit" not in row for row in rows):
+                errors.append(f"table {idx}: row(s) missing w:cantSplit")
+
+        # 5. Skipped heading levels, empty spacer paragraphs, manual bullets
+        body_m = re.search(r"<w:body>(.*)</w:body>", doc_xml, re.S)
+        body = body_m.group(1) if body_m else ""
+        top_no_tbl = _strip_tables(body)
+        paras = re.findall(r"<w:p\b[^>]*>.*?</w:p>|<w:p/>", top_no_tbl, re.S)
+
+        last_hlvl = 0
+        empty_count = 0
+        manual_bullets = 0
+        for p in paras:
+            st_m = re.search(r'<w:pStyle w:val="([^"]+)"', p)
+            st = st_m.group(1) if st_m else "Normal"
+            text = html.unescape("".join(re.findall(r"<w:t\b[^>]*>(.*?)</w:t>", p, re.S)))
+            if re.fullmatch(r"Heading[1-9]", st):
+                lvl = int(st[-1])
+                if last_hlvl > 0 and lvl > last_hlvl + 1:
+                    errors.append(f"skipped heading level: Heading{last_hlvl} -> Heading{lvl} ({text.strip()[:40]!r})")
+                last_hlvl = lvl
+            if not text.strip() and not re.search(
+                r"<w:(?:drawing|pict|object|fldChar|fldSimple|sectPr|br|tab|sym|bookmarkStart)\b", p
+            ):
+                empty_count += 1
+            if st == "Normal" and "<w:numPr>" not in p and MANUAL_BULLET_RE.match(text):
+                manual_bullets += 1
+        if empty_count:
+            errors.append(f"{empty_count} empty spacer paragraph(s) found in body")
+        if manual_bullets:
+            errors.append(f"{manual_bullets} manual bullet paragraph(s) found in Normal style")
+
+        # 6. Drawings within printable width
+        pg_sz = re.search(r'<w:pgSz\b[^>]*\bw:w="(\d+)"', doc_xml)
+        pg_mar = re.search(r'<w:pgMar\b[^>]*\bw:left="(\d+)"[^>]*\bw:right="(\d+)"', doc_xml)
+        if not pg_mar:
+            pg_mar = re.search(r'<w:pgMar\b[^>]*\bw:right="(\d+)"[^>]*\bw:left="(\d+)"', doc_xml)
+        if pg_sz and pg_mar:
+            printable_emu = (int(pg_sz.group(1)) - int(pg_mar.group(1)) - int(pg_mar.group(2))) * 635
+            for idx, ext in enumerate(re.finditer(r'<wp:extent\b[^>]*\bcx="(\d+)"', doc_xml), 1):
+                if int(ext.group(1)) > printable_emu + 20000:
+                    errors.append(f"visual {idx}: width {ext.group(1)} EMU exceeds printable width {printable_emu} EMU")
+
+        # 7. Embedded charts use theme fonts only
+        for chart in sorted(n for n in names if re.match(r"^word/charts/chart\d+\.xml$", n, re.I)):
+            cxml = zf.read(chart).decode("utf-8", errors="replace")
+            custom_fonts = [
+                f for f in re.findall(r'<a:latin\b[^>]*\btypeface="([^"]+)"', cxml) if not f.startswith("+m")
+            ]
+            if custom_fonts:
+                errors.append(f"{chart}: custom chart font(s) {sorted(set(custom_fonts))}")
+
+        # 8. Native footer with PAGE & NUMPAGES
+        if require_footer:
+            footer_parts = [n for n in names if re.match(r"^word/footer\d+\.xml$", n, re.I)]
+            if not footer_parts or "<w:footerReference" not in doc_xml:
+                errors.append("missing native footer reference")
+            else:
+                all_footer = "".join(zf.read(f).decode("utf-8", errors="replace") for f in footer_parts)
+                if "PAGE" not in all_footer or "NUMPAGES" not in all_footer:
+                    errors.append("footer missing native PAGE / NUMPAGES fields")
+
+    return errors
+
+
+def audit_provenance(path: Path, *, allow_word_rsids: bool = False) -> list[str]:
+    errors: list[str] = []
+
+    # 1. vendor inspect_file.py
+    proc = run_cmd([sys.executable, str(INSPECT_FILE), str(path), "--json"])
+    try:
+        insp = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        errors.append(f"inspect_file.py failed to parse JSON (exit {proc.returncode})")
+        insp = {}
+    if insp.get("has_c2pa"):
+        errors.append("inspect_file.py detected C2PA metadata")
+    if insp.get("has_ai_metadata"):
+        errors.append(f"inspect_file.py detected AI metadata: {insp.get('findings')}")
+    if insp.get("suspicious_total", 0):
+        errors.append(f"inspect_file.py detected {insp['suspicious_total']} Layer-A invisible/exotic char(s)")
+    if insp.get("findings"):
+        errors.append(f"inspect_file.py findings: {insp['findings']}")
+
+    # 2. Package-level forensic checks
+    with zipfile.ZipFile(path, "r") as zf:
+        names = zf.namelist()
+        for n in names:
+            low = n.lower()
+            if low.startswith("customxml/"):
+                errors.append(f"forbidden customXml part: {n}")
+            elif low.startswith("word/webextensions/"):
+                errors.append(f"forbidden webextension part: {n}")
+            elif low == "docprops/custom.xml":
+                errors.append("forbidden docProps/custom.xml present")
+            elif low.startswith("docprops/thumbnail"):
+                errors.append(f"forbidden thumbnail part: {n}")
+            elif low == "word/people.xml":
+                errors.append("forbidden word/people.xml present")
+
+        if "docProps/core.xml" in names:
+            core = zf.read("docProps/core.xml").decode("utf-8", errors="replace")
+            for tag in ("dc:creator", "cp:lastModifiedBy", "dc:description", "cp:keywords", "dc:subject", "cp:category"):
+                m = re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", core, re.S | re.I)
+                if m and m.group(1).strip():
+                    errors.append(f"docProps/core.xml non-empty {tag}: {m.group(1).strip()!r}")
+
+        if "docProps/app.xml" in names:
+            app = zf.read("docProps/app.xml").decode("utf-8", errors="replace")
+            for tag in ("Application", "Company", "Manager", "HyperlinkBase"):
+                m = re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", app, re.S | re.I)
+                if m and m.group(1).strip():
+                    errors.append(f"docProps/app.xml non-empty {tag}: {m.group(1).strip()!r}")
+            av = re.search(r"<AppVersion\b[^>]*>(.*?)</AppVersion>", app, re.S)
+            if av and av.group(1).strip() == "1.0":
+                errors.append("docProps/app.xml has synthetic generator AppVersion 1.0")
+
+        # Unaccepted tracked changes & XML comments & forensic rsids
+        for n in names:
+            low = n.lower()
+            raw = zf.read(n)
+            if low.endswith(".xml"):
+                txt = raw.decode("utf-8", errors="replace")
+                if "<!--" in txt:
+                    errors.append(f"{n}: contains XML comment(s)")
+                if low == "word/document.xml" and re.search(r"<w:(?:ins|del)\b", txt):
+                    errors.append("word/document.xml contains unaccepted tracked changes (w:ins/w:del)")
+                if not allow_word_rsids and low.startswith("word/") and re.search(r'\bw:rsid[A-Za-z]*="', txt):
+                    errors.append(f"{n}: contains forensic w:rsid* attribute(s)")
+
+            # Binary/text scan of docProps/* and word/media/* for generator/AI markers
+            if low.startswith(("docprops/", "word/media/")):
+                blob_low = raw.lower()
+                for marker in MEDIA_AND_META_FORBIDDEN_MARKERS:
+                    if marker in blob_low:
+                        errors.append(f"{n}: contains provenance/generator marker {marker.decode('ascii')!r}")
+
+    return errors
+
+
+def audit_docx(
+    path: Path,
+    *,
+    allow_eszett: bool = False,
+    allow_word_rsids: bool = False,
+    require_footer: bool = True,
+    check_http: bool = False,
+    skip_scores: bool = False,
+    max_aaw: int = 15,
+    max_sloptrim: int = 20,
+) -> dict:
+    pillars: dict[str, dict] = {}
+
+    # 1. docx validate
+    docx_exe = find_exe("docx")
+    val = run_cmd([docx_exe, "validate", str(path)])
+    pillars["validation"] = {
+        "ok": val.returncode == 0,
+        "detail": (val.stdout or val.stderr).strip(),
+    }
+
+    # 2. Word-native formatting
+    fmt_errors = audit_formatting(path, require_footer=require_footer)
+    pillars["word_native_formatting"] = {
+        "ok": len(fmt_errors) == 0,
+        "errors": fmt_errors,
+    }
+
+    # 3. Character & sharp-s hygiene
+    chars = inspect_docx_chars(path, allow_eszett=allow_eszett)
+    pillars["character_hygiene"] = {
+        "ok": chars["total_issues"] == 0,
+        "total_issues": chars["total_issues"],
+        "findings": chars["findings"],
+    }
+
+    # 4. Zero watermarks & provenance
+    prov_errors = audit_provenance(path, allow_word_rsids=allow_word_rsids)
+    pillars["provenance_clean"] = {
+        "ok": len(prov_errors) == 0,
+        "errors": prov_errors,
+    }
+
+    # 5. Hyperlinks & bookmarks
+    link_cmd = [sys.executable, str(CHECK_LINKS), str(path)]
+    if check_http:
+        link_cmd.append("--http")
+    lnk = run_cmd(link_cmd)
+    pillars["hyperlinks"] = {
+        "ok": lnk.returncode == 0,
+        "detail": (lnk.stdout or lnk.stderr).strip().splitlines()[-1] if (lnk.stdout or lnk.stderr).strip() else "",
+    }
+
+    # 6. Writing signals
+    if skip_scores:
+        pillars["writing_signals"] = {"ok": True, "skipped": True}
+    else:
+        node_exe = find_exe("node")
+        sc = run_cmd([node_exe, str(SCORE_MJS), str(path)])
+        try:
+            scores = json.loads(sc.stdout)
+        except json.JSONDecodeError:
+            scores = {"error": (sc.stderr or sc.stdout).strip()[:300]}
+        aaw = (scores.get("avoidAiWriting") or {}).get("score")
+        st = (scores.get("sloptrim") or {}).get("score")
+        ok = (
+            isinstance(aaw, (int, float))
+            and aaw <= max_aaw
+            and isinstance(st, (int, float))
+            and st <= max_sloptrim
+        )
+        pillars["writing_signals"] = {
+            "ok": ok,
+            "avoidAiWriting": scores.get("avoidAiWriting"),
+            "sloptrim": scores.get("sloptrim"),
+            "targets": {"avoidAiWriting": f"<= {max_aaw}", "sloptrim": f"<= {max_sloptrim}"},
+        }
+
+    overall_ok = all(p["ok"] for p in pillars.values())
+    return {
+        "file": str(path),
+        "ok": overall_ok,
+        "pillars": pillars,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("docx", type=Path)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check-http", action="store_true")
+    ap.add_argument("--allow-eszett", action="store_true")
+    ap.add_argument("--allow-word-rsids", action="store_true")
+    ap.add_argument("--no-footer-check", action="store_true")
+    ap.add_argument("--skip-scores", action="store_true")
+    ap.add_argument("--max-aaw", type=int, default=15)
+    ap.add_argument("--max-sloptrim", type=int, default=20)
+    args = ap.parse_args()
+
+    if not args.docx.is_file():
+        print(f"not found: {args.docx}", file=sys.stderr)
+        return 2
+
+    report = audit_docx(
+        args.docx,
+        allow_eszett=args.allow_eszett,
+        allow_word_rsids=args.allow_word_rsids,
+        require_footer=not args.no_footer_check,
+        check_http=args.check_http,
+        skip_scores=args.skip_scores,
+        max_aaw=args.max_aaw,
+        max_sloptrim=args.max_sloptrim,
+    )
+
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(f"Audit: {args.docx}")
+        for name, data in report["pillars"].items():
+            tag = "PASS" if data["ok"] else "FAIL"
+            print(f"  [{tag}] {name}")
+            for err in data.get("errors", []):
+                print(f"         - {err}")
+            for f in data.get("findings", [])[:10]:
+                print(f"         - [{f['kind']}] {f['codepoint']} {f['name']} x{f['count']}")
+            if name == "writing_signals" and not data.get("skipped"):
+                aaw = data.get("avoidAiWriting") or {}
+                st = data.get("sloptrim") or {}
+                print(
+                    f"         avoid-ai-writing={aaw.get('score')} ({aaw.get('label')}), "
+                    f"sloptrim={st.get('score')} ({st.get('band')})"
+                )
+        print("\nOVERALL:", "PASS" if report["ok"] else "FAIL")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
