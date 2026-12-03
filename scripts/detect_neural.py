@@ -192,9 +192,10 @@ def extract_paragraphs(path: Path) -> list[str]:
 def split_sentences(text: str) -> list[tuple[int, int, str]]:
     """Return list of (char_start, char_end, sentence_text) spans."""
     spans: list[tuple[int, int, str]] = []
-    # Do not split after German/European ordinal dates like "15. September" or "1. Dezember"
+    # Split on sentence-ending punctuation, skipping German/European ordinal dates ("15. September")
+    months = r"(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Okt|Oct|Nov|Dez|Dec)"
     pattern = re.compile(
-        r"(?<!\b\d)(?<!\b\d\d)(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9\"(])|\n+"
+        rf"(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9\"(])(?!{months}\b)|\n+"
     )
     start = 0
     for m in pattern.finditer(text):
