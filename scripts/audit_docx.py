@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Strict 6-pillar quality & provenance audit for finalized .docx files.
+"""Strict 6-pillar quality, register & provenance audit for finalized .docx files.
 
-Verifies:
+Release-gate pillars (all 6 must pass):
   1. OOXML validity (`docx validate`)
   2. Word-native formatting (built-in styles only, Table Grid, no direct fonts/
      colors/shading, no skipped headings, no empty spacer paragraphs, no manual
@@ -10,13 +10,18 @@ Verifies:
      0 exotic spaces, 0 homoglyphs across body, headers, footers, notes, charts)
   4. Zero watermark & provenance traces (inspect_file.py clean, no customXml,
      no webextensions, clean docProps, no embedded media metadata, no generator
-     markers, no unaccepted tracked changes)
+     markers, no unaccepted tracked changes, no Document Inspector hidden data)
   5. Hyperlinks & bookmarks (`check_links.py`)
-  6. Natural writing signals (`score.mjs`: avoid-ai-writing <= 15, sloptrim <= 20)
+  6. Written-register hygiene (`check_register.py`: no spoken/colloquial drift
+     in formal/policy/academic prose; optional diff against source via --against)
+
+Advisory diagnostics (reported, not a hard release gate unless --strict-writing):
+  - `writing_signals` (`score.mjs`: avoid-ai-writing, sloptrim, local neural ensemble)
 
 Usage:
   python scripts/audit_docx.py OUT.docx [--json] [--check-http] [--allow-eszett]
-         [--skip-scores] [--max-aaw 15] [--max-sloptrim 20]
+         [--register formal|standard|casual] [--against SOURCE]
+         [--skip-scores] [--skip-neural] [--strict-writing]
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ CHECK_LINKS = ROOT / "scripts" / "check_links.py"
 SCORE_MJS = ROOT / "scripts" / "score.mjs"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_register import check_file as check_register_file  # noqa: E402
 from sanitize_text import inspect_docx_chars  # noqa: E402
 
 BUILTIN_P_STYLES = frozenset(
@@ -366,8 +372,11 @@ def audit_docx(
     allow_word_rsids: bool = False,
     require_footer: bool = True,
     check_http: bool = False,
+    register: str = "formal",
+    against: Path | None = None,
     skip_scores: bool = False,
     skip_neural: bool = False,
+    strict_writing: bool = False,
     max_aaw: int = 15,
     max_sloptrim: int = 20,
     max_neural: float = 35.0,
@@ -414,9 +423,30 @@ def audit_docx(
         "detail": (lnk.stdout or lnk.stderr).strip().splitlines()[-1] if (lnk.stdout or lnk.stderr).strip() else "",
     }
 
-    # 6. Writing signals (regex detectors + local multilingual neural ensemble when available)
+    # 6. Written-register hygiene (deterministic guard against spoken-speech drift)
+    reg = check_register_file(path, register=register, against=against)
+    pillars["register_hygiene"] = {
+        "ok": reg["ok"],
+        "language": reg["language"],
+        "register": reg["register"],
+        "diffMode": reg["diffMode"],
+        "errorCount": reg["errorCount"],
+        "reviewCount": reg["reviewCount"],
+        "errors": [
+            f"{e['rule']} @ {e['location']}: {e['match']!r} ({e['message']})"
+            for e in reg["errors"]
+        ],
+        "reviews": [
+            f"{r['rule']} @ {r['location']}: {r['match']!r} ({r['message']})"
+            for r in reg["reviews"]
+        ],
+    }
+
+    # Advisory writing diagnostics (regex + local multilingual neural ensemble).
+    # Kept advisory by default to avoid Goodhart overfitting into spoken slang;
+    # pass --strict-writing only when explicitly gating on numeric thresholds.
     if skip_scores:
-        pillars["writing_signals"] = {"ok": True, "skipped": True}
+        pillars["writing_signals"] = {"ok": True, "advisory": True, "skipped": True}
     else:
         node_exe = find_exe("node")
         score_cmd = [node_exe, str(SCORE_MJS), str(path)]
@@ -431,23 +461,25 @@ def audit_docx(
         st = (scores.get("sloptrim") or {}).get("score")
         neural = scores.get("neural") or {}
         neural_prob = neural.get("aiProbability")
-        ok = (
+        thresholds_met = (
             isinstance(aaw, (int, float))
             and aaw <= max_aaw
             and isinstance(st, (int, float))
             and st <= max_sloptrim
         )
         if not skip_neural and isinstance(neural_prob, (int, float)):
-            ok = ok and (neural_prob <= max_neural)
+            thresholds_met = thresholds_met and (neural_prob <= max_neural)
         pillars["writing_signals"] = {
-            "ok": ok,
+            "ok": thresholds_met if strict_writing else True,
+            "advisory": not strict_writing,
+            "thresholdsMet": thresholds_met,
             "avoidAiWriting": scores.get("avoidAiWriting"),
             "sloptrim": scores.get("sloptrim"),
             "neural": neural,
-            "targets": {
+            "referenceTargets": {
                 "avoidAiWriting": f"<= {max_aaw}",
                 "sloptrim": f"<= {max_sloptrim}",
-                "neural": f"<= {max_neural}%",
+                "neural": f"<= {max_neural}% (advisory)",
             },
         }
 
@@ -467,8 +499,11 @@ def main() -> int:
     ap.add_argument("--allow-eszett", action="store_true")
     ap.add_argument("--allow-word-rsids", action="store_true")
     ap.add_argument("--no-footer-check", action="store_true")
+    ap.add_argument("--register", choices=("formal", "standard", "casual"), default="formal")
+    ap.add_argument("--against", type=Path, default=None, help="Optional source doc for diff-based register check")
     ap.add_argument("--skip-scores", action="store_true")
     ap.add_argument("--skip-neural", action="store_true")
+    ap.add_argument("--strict-writing", action="store_true", help="Gate release on numeric detector thresholds")
     ap.add_argument("--max-aaw", type=int, default=15)
     ap.add_argument("--max-sloptrim", type=int, default=20)
     ap.add_argument("--max-neural", type=float, default=35.0)
@@ -477,6 +512,9 @@ def main() -> int:
     if not args.docx.is_file():
         print(f"not found: {args.docx}", file=sys.stderr)
         return 2
+    if args.against is not None and not args.against.is_file():
+        print(f"source not found: {args.against}", file=sys.stderr)
+        return 2
 
     report = audit_docx(
         args.docx,
@@ -484,8 +522,11 @@ def main() -> int:
         allow_word_rsids=args.allow_word_rsids,
         require_footer=not args.no_footer_check,
         check_http=args.check_http,
+        register=args.register,
+        against=args.against,
         skip_scores=args.skip_scores,
         skip_neural=args.skip_neural,
+        strict_writing=args.strict_writing,
         max_aaw=args.max_aaw,
         max_sloptrim=args.max_sloptrim,
         max_neural=args.max_neural,
@@ -496,10 +537,15 @@ def main() -> int:
     else:
         print(f"Audit: {args.docx}")
         for name, data in report["pillars"].items():
-            tag = "PASS" if data["ok"] else "FAIL"
+            if data.get("advisory"):
+                tag = "INFO"
+            else:
+                tag = "PASS" if data["ok"] else "FAIL"
             print(f"  [{tag}] {name}")
             for err in data.get("errors", []):
                 print(f"         - {err}")
+            for rev in data.get("reviews", [])[:5]:
+                print(f"         ~ [review] {rev}")
             for f in data.get("findings", [])[:10]:
                 print(f"         - [{f['kind']}] {f['codepoint']} {f['name']} x{f['count']}")
             if name == "writing_signals" and not data.get("skipped"):
@@ -511,9 +557,12 @@ def main() -> int:
                     f"sloptrim={st.get('score')} ({st.get('band')})"
                 )
                 if isinstance(neu.get("aiProbability"), (int, float)):
+                    cov = ""
+                    if neu.get("tokensEvaluated") and neu.get("totalTokens"):
+                        cov = f" cov={neu.get('tokensEvaluated')}/{neu.get('totalTokens')}tok"
                     print(
                         f"         neural={neu.get('aiProbability')}% ({neu.get('band')}) "
-                        f"lang={neu.get('language')} votes={neu.get('votes')}"
+                        f"lang={neu.get('language')} words={neu.get('words')}{cov} votes={neu.get('votes')}"
                     )
         print("\nOVERALL:", "PASS" if report["ok"] else "FAIL")
     return 0 if report["ok"] else 1

@@ -94,11 +94,18 @@ function neuralDetector() {
     const out = run(venvPython, ["scripts/detect_neural.py", target, "--json"], 300000);
     const data = JSON.parse(out);
     if (data.error) return { error: data.error };
+    const zs = data.signals?.zeroshot ?? {};
     return {
       aiProbability: data.aiProbability ?? null,
       band: data.band ?? null,
       language: data.language ?? null,
+      words: data.words ?? null,
       device: data.device ?? null,
+      tokensEvaluated: zs.tokensEvaluated ?? null,
+      totalTokens: zs.totalTokens ?? null,
+      maxTokens: zs.maxTokens ?? null,
+      truncated: zs.truncated ?? null,
+      coveragePct: zs.coveragePct ?? null,
       votes: data.votes ?? null,
       flaggedSentenceCount: data.flaggedSentenceCount ?? null,
       totalSentenceCount: data.totalSentenceCount ?? null,
@@ -110,7 +117,9 @@ function neuralDetector() {
 }
 
 function externalApi() {
-  if (!flags.has("--external") && !process.env.GPTZERO_API_KEY && !process.env.PANGRAM_API_KEY) {
+  // Require explicit --external opt-in so routine local scoring never uploads
+  // document text or consumes API credits merely because an env key exists.
+  if (!flags.has("--external")) {
     return undefined;
   }
   try {

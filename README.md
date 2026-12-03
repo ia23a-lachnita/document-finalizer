@@ -17,11 +17,15 @@ Mode" or asking to convert.
 1. **Ingest** - copies the file to `working/` or writes pasted text to
    `working/input.md`. Any adjacent `*PROMPT_TO_AI*.md` task brief is copied into
    `working/` as well. The original is never touched.
-2. **Detect** - scores the text with two free, local detectors:
-   `avoid-ai-writing` and `sloptrim`.
-3. **Revise** - runs `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-scoring
-   after every pass, until `avoid-ai-writing <= 15` and `sloptrim <= 20` or four
-   passes have run. Facts, citations, numbers and quotes are preserved.
+2. **Baseline diagnostics** - records advisory local signals (`avoid-ai-writing`,
+   `sloptrim`, and local GPU neural forensics with token coverage) plus
+   provenance inspection.
+3. **Register-preserving revision** - edits by section purpose for clarity and
+   natural written register (`avoid-ai-writing`, `no-ai-slop`, `sloptrim` as
+   editorial checklists). Preserves facts, citations, numbers, quotes, and modal
+   obligation force (`muss`/`darf nicht`/`sollte`), then runs
+   `scripts/check_register.py` to block newly introduced spoken slang or emphatic
+   fragments instead of chasing a numeric detector score.
 4. **Character hygiene** - `scripts/sanitize_text.py` enforces zero sharp-s
    (`ß`/`ẞ` -> `ss`/`SS`), zero niche Unicode (em/en dashes, arrows, emojis,
    curly quotes, middle dots, checkboxes, ligatures), and zero invisible or
@@ -38,7 +42,8 @@ Mode" or asking to convert.
    thumbnails, XML comments, and forensic `w:rsid*` hashes.
 7. **Audit & verify** - `scripts/audit_docx.py` runs the 6-pillar release gate
    (`docx validate`, Word-native formatting, character hygiene, zero provenance,
-   hyperlinks, and detector scores), followed by `docx render` visual review.
+   hyperlinks, and deterministic written-register hygiene) alongside advisory
+   detector diagnostics, followed by `docx render` visual review.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and stage contract.
 
@@ -81,22 +86,31 @@ Or drive the steps yourself:
 ```powershell
 python scripts\prepare.py "input\report.docx"
 node scripts\score.mjs "working\report.docx"
+python scripts\check_register.py "working\final.md" --against "working\report.docx"
 python scripts\build_docx.py "working\final.md" "output\report.docx" --force --language de-CH
 python scripts\check_links.py "output\report.docx" --http
-python scripts\audit_docx.py "output\report.docx"
+python scripts\audit_docx.py "output\report.docx" --against "working\report.docx"
 docx render "output\report.docx"
 npm test
 ```
 
-## Detector targets
+## Release gate vs advisory diagnostics
 
-| Signal | Target | Meaning |
+The 6-pillar release gate (`scripts/audit_docx.py`) enforces deterministic quality
+standards: OOXML validity, Word-native styles, character hygiene, zero provenance
+traces, valid hyperlinks, and **written-register hygiene** (`scripts/check_register.py`).
+
+Detector scores are recorded as **advisory diagnostics** (not a hard release gate
+unless `--strict-writing` is explicitly passed) so edits improve real readability
+instead of overfitting into spoken slang:
+
+| Diagnostic | Scope | Notes |
 |---|---|---|
-| `avoid-ai-writing` | <= 15 | minimal English rule/stylometric AI signals |
-| `sloptrim` | <= 20 | clean / light tells |
-| `neural` (`scripts/detect_neural.py`) | <= 35% | multilingual GPU forensics (`Qwen2.5-1.5B` PPL + DetectLLM LRR + GLTR Top-10% + sentence density + `ModernBERT-MAGE` + DeBERTa/XLM-R specialists) with per-sentence heatmap |
+| `avoid-ai-writing` | English rule/stylometric tells | Local Node CLI |
+| `sloptrim` | 71 patterns + invisible/space audit | Local Python CLI |
+| `neural` (`scripts/detect_neural.py`) | Multilingual (`Qwen2.5-1.5B` PPL + DetectLLM LRR + GLTR Top-10% up to 1,536 tokens + `ModernBERT-MAGE` + DeBERTa/XLM-R) | Local GPU/CPU; reports word count, token coverage, per-model votes, and sentence heatmap |
 
-All three run locally (no upload, no API key required; model weights auto-cache to `HF_HOME` or `D:\hf-cache` with a 15 GB free-space guard, Windows `BelowNormal` priority, and sequential `float16` VRAM cleanup). Optional official REST API hooks (`GPTZERO_API_KEY`, `PANGRAM_API_KEY`) are supported in `scripts/detect_external.py`, and exported GPTZero or Copyleaks PDF reports can be ingested with `scripts/import_gptzero_pdf.py`.
+All three run locally with no upload and no API key required (model weights cache to `HF_HOME` or `D:\hf-cache` with a 15 GB free-space guard, Windows `BelowNormal` priority, and sequential `float16` VRAM cleanup). Optional commercial REST API checks (`GPTZERO_API_KEY`, `PANGRAM_API_KEY`) in `scripts/detect_external.py` require explicit `--external` opt-in on an approved snapshot, and exported GPTZero or Copyleaks PDF reports can be ingested with `scripts/import_gptzero_pdf.py`.
 
 ```powershell
 npx avoid-ai-writing draft.md

@@ -13,6 +13,7 @@
     "slop:clean": "python .opencode/skills/sloptrim/scripts/detect.py --clean",
     "score": "node scripts/score.mjs",
     "ingest": "python scripts/prepare.py",
+    "check:register": "python scripts/check_register.py",
     "sanitize": "python scripts/sanitize_text.py",
     "nativize": "python scripts/nativize_docx.py",
     "scrub": "python scripts/scrub_provenance.py",

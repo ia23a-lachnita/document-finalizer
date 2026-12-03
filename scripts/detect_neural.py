@@ -245,12 +245,14 @@ def detect_language(text: str) -> str:
 #   Computes Perplexity + DetectLLM LRR + GLTR Top-10% + Sentence Burstiness
 # ---------------------------------------------------------------------------
 def run_zeroshot_forensics(text: str, sentences: list[tuple[int, int, str]]) -> dict:
+    max_tokens = 1536
     tokenizer = AutoTokenizer.from_pretrained(BASE_LM)
+    total_tokens = len(tokenizer.encode(text, add_special_tokens=True))
     enc = tokenizer(
         text,
         return_tensors="pt",
         truncation=True,
-        max_length=1536,
+        max_length=max_tokens,
         return_offsets_mapping=True,
     )
     input_ids = enc["input_ids"]
@@ -353,6 +355,10 @@ def run_zeroshot_forensics(text: str, sentences: list[tuple[int, int, str]]) -> 
     return {
         "model": BASE_LM,
         "tokensEvaluated": seq_len,
+        "totalTokens": total_tokens,
+        "maxTokens": max_tokens,
+        "truncated": total_tokens > max_tokens,
+        "coveragePct": round(min(100.0, (seq_len / max(total_tokens, 1)) * 100.0), 1),
         "perplexity": round(ppl, 2),
         "lrr": round(lrr, 4),
         "top10Pct": round(top10_pct, 1),
@@ -607,9 +613,11 @@ def main() -> int:
         print("Votes:", ", ".join(f"{k}={v:.1f}%" for k, v in votes.items()))
         if "zeroshot" in signals and "perplexity" in signals["zeroshot"]:
             z = signals["zeroshot"]
+            cov = f"{z['tokensEvaluated']}/{z['totalTokens']} tok ({z['coveragePct']}%)"
             print(
                 f"Forensics: PPL={z['perplexity']} | LRR={z['lrr']} | "
-                f"GLTR Top-10={z['top10Pct']}% | Burstiness Std={z['sentencePplStd']} (CV={z['burstinessCV']})"
+                f"GLTR Top-10={z['top10Pct']}% | Burstiness Std={z['sentencePplStd']} (CV={z['burstinessCV']}) | "
+                f"Coverage={cov}"
             )
         if zs_sents:
             print(f"Flagged sentences: {len(flagged_sents)}/{len(zs_sents)}")

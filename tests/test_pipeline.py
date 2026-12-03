@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import audit_docx  # noqa: E402
+import check_register  # noqa: E402
 import nativize_docx  # noqa: E402
 import sanitize_text  # noqa: E402
 import scrub_provenance  # noqa: E402
@@ -361,6 +362,82 @@ class TestPoisonedDocxPipeline(unittest.TestCase):
                 self.assertNotIn("SECRET PROMPT INJECTION", final_doc)
                 self.assertNotIn("PowerPlusWaterMarkObject", final_doc)
                 self.assertNotIn('hidden="1"', final_doc)
+
+
+class TestRegisterGuardAndExternalOptIn(unittest.TestCase):
+    def test_register_guard_catches_spoken_drift_and_allows_swiss_standard(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="df-reg-") as td:
+            src_de = Path(td) / "source_de.md"
+            bad_de = Path(td) / "bad_de.md"
+            good_de = Path(td) / "good_de.md"
+            bad_en = Path(td) / "bad_en.md"
+
+            src_de.write_text(
+                "Diese Weisung gilt für alle 42 Mitarbeitenden der Musterbau AG. "
+                "Kundendaten dürfen nicht in öffentliche Dienste kopiert werden.\n",
+                encoding="utf-8",
+            )
+            bad_de.write_text(
+                "Kundendaten dürfen nicht in freie Tools kopiert werden. Punkt. "
+                "Das will hier niemand ausbaden, weil der Text eh schon draussen ist und jeder selber schaut.\n",
+                encoding="utf-8",
+            )
+            good_de.write_text(
+                "Gemäss Weisung sind kalkulierte Offerten innert zwei Arbeitstagen mit Visum der "
+                "Geschäftsleitung freizugeben; allfällige Rückfragen klärt die IT-Leitung vorgängig. "
+                'Im Protokoll steht wörtlich: "Punkt. Das muss niemand ausbaden." '
+                "Für Inhalte, die bereits draussen publiziert sind, gelten Ausnahmen.\n",
+                encoding="utf-8",
+            )
+            bad_en.write_text(
+                "Our team is gonna ship this policy soon. Full stop. "
+                "It is kinda clear and `wanna` inside code is ignored.\n",
+                encoding="utf-8",
+            )
+
+            res_bad_de = check_register.check_file(bad_de, lang="de-CH", register="formal", against=src_de)
+            self.assertFalse(res_bad_de["ok"])
+            bad_rules = {e["rule"] for e in res_bad_de["errors"]}
+            self.assertIn("de_emphatic_fragment", bad_rules)
+            self.assertIn("de_colloquial_ausbaden", bad_rules)
+            self.assertIn("de_spoken_eh_schon", bad_rules)
+            self.assertIn("de_colloquial_selber", bad_rules)
+
+            # Standard Swiss German + verbatim quotes must pass cleanly
+            res_good_de = check_register.check_file(good_de, lang="de-CH", register="formal")
+            self.assertTrue(res_good_de["ok"], msg=json.dumps(res_good_de, indent=2, ensure_ascii=False))
+
+            # English spoken drift caught, inline code exempted
+            res_bad_en = check_register.check_file(bad_en, lang="en", register="formal")
+            self.assertFalse(res_bad_en["ok"])
+            en_matches = {e["match"].lower() for e in res_bad_en["errors"]}
+            self.assertIn("full stop.", en_matches)
+            self.assertIn("gonna", en_matches)
+            self.assertIn("kinda", en_matches)
+            self.assertNotIn("wanna", en_matches)
+
+    def test_score_mjs_requires_explicit_external_flag(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="df-optin-") as td:
+            sample = Path(td) / "sample.md"
+            sample.write_text(
+                "# Operations Note\n\n"
+                "All 42 employees follow the revised Swiss data protection policy.\n",
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["GPTZERO_API_KEY"] = "test-key-must-not-trigger"
+            env["PANGRAM_API_KEY"] = "test-key-must-not-trigger"
+            node_exe = audit_docx.find_exe("node")
+            proc = subprocess.run(
+                [node_exe, str(ROOT / "scripts" / "score.mjs"), str(sample), "--no-neural"],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            data = json.loads(proc.stdout)
+            self.assertNotIn("external", data)
 
 
 if __name__ == "__main__":

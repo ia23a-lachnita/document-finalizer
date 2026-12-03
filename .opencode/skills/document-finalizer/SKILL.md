@@ -66,31 +66,43 @@ python vendor\watermarks-remover\service\scripts\inspect_file.py "working\<file>
 
 Write both into `working/<name>.report.md` under "Before".
 
-## Step 2 - Content loop (the core)
+## Step 2 - Register-preserving editorial pass (the core)
 
-Apply the content skills in this order, then re-score:
+Edit by section purpose, never by chasing a detector number. Set the **locale,
+audience, and genre** before touching a sentence:
 
-1. `avoid-ai-writing` - structural and vocabulary tells, audit + rewrite.
-2. `no-ai-slop` - directness, rhythm, protection of the writer's voice.
-3. `sloptrim` - residual 71-pattern set, style profile matched to content type.
+- Use an approved sample from the same genre as a style reference when available.
+- Keep clauses that already work.
+- In policy prose, put the actor, obligation or prohibition, and any condition or
+  exception up front. Preserve the modal force of `muss`, `darf nicht`, `sollte`,
+  `must`, `must not`, and `should`.
+- In academic prose, keep claims next to their evidence and preserve hedges and
+  attribution.
+- Remove generic lead-ins, filler transitions, and empty summaries (`avoid-ai-writing`,
+  `no-ai-slop`, `sloptrim` patterns as editorial checklists, not score targets).
+- Avoid conversational asides, slang, and emphatic fragments (`Punkt.`, `ausbaden`,
+  `eh schon`, `Full stop.`, `gonna`, `kinda`). Use Swiss Standard German with `ss`
+  for `de-CH`.
+- Keep detector results **out** of the editing prompt so prose does not drift into
+  spoken speech to game perplexity or classifier scores.
 
-**Targets**
+**Register & diff guard**
 
-| Signal | Target | Stop condition |
-|---|---|---|
-| `avoidAiWriting.score` | <= 15 | "Minimal" band or better |
-| `sloptrim.score` | <= 20 | "clean" or "light tells" |
+Before building the `.docx`, run the deterministic register check against the source:
 
-**Loop rules**
+```powershell
+python scripts\check_register.py "working\final.md" --against "working\<source>" --register formal
+```
 
-- Run `node scripts\score.mjs` after every pass. Record the score in the report.
-- **Maximum 4 content passes.** After pass 2, switch to targeted edits on the
-  remaining flagged spans instead of full rewrites.
-- Stop early when both targets are met, or when the next edit would change meaning,
-  remove a hedge, drop attribution, or flatten the voice. Report the residual.
-- Short text (under ~120 words) gets a low-confidence sloptrim score; rely on the
-  `avoid-ai-writing` findings plus editorial judgment, and say so.
-- Do not chase a score by adding mistakes, deleting content, or padding.
+- Reject any newly introduced spoken/colloquial hits; repair the affected block or
+  retain the cleaner source clause if a targeted repair still fails.
+- For material edits, review the diff for lost facts, altered obligations, and tone
+  drift; surface ambiguous obligation shifts (e.g. `untersagt` vs `sollte`) for the
+  owner to decide.
+- Record `node scripts\score.mjs` before and after in the report as **advisory
+  diagnostics** (with word count, language, per-model votes, and token coverage).
+  External checks (`--external`) are strictly opt-in and run once on an approved
+  snapshot only when the owner authorizes sending the text.
 
 If the input is a contract, form, dataset or technical spec, use targeted fixes
 instead of a full rewrite. Never rewrite text that has legal meaning.
@@ -191,20 +203,21 @@ Additional rules:
 
 Run the unified 6-pillar release gate (`docx validate`, Word-native formatting,
 character & sharp-s hygiene, zero watermark/provenance traces, hyperlinks, and
-writing scores), then render pages visually:
+written-register hygiene — plus advisory writing diagnostics), then render pages
+visually:
 
 ```powershell
-python scripts\audit_docx.py "output\<name>.docx"
+python scripts\audit_docx.py "output\<name>.docx" --against "working\<source>"
 python scripts\check_links.py "output\<name>.docx" --http
 docx render "output\<name>.docx"      # if Word or LibreOffice is installed
 ```
 
 Check:
 
-- Facts, numbers, names, citations and placeholders unchanged.
+- Facts, numbers, names, citations, modal obligations, and placeholders unchanged.
 - No fabricated claims; unresolved claims listed.
-- `audit_docx.py` returns `OVERALL: PASS` across all 6 pillars.
-- Final scores recorded; target met or residual explained.
+- `audit_docx.py` returns `OVERALL: PASS` across all 6 release-gate pillars.
+- Advisory diagnostics recorded with text length, token coverage, and per-model votes.
 - Zero sharp-s (`ß`/`ẞ`), zero niche Unicode, zero watermark/C2PA/EXIF/rsid traces.
 - Compatibility mode is 15; `docx validate` passes; rendered pages inspected cleanly.
 - Original input untouched.

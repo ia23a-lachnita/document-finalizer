@@ -1,29 +1,30 @@
 # Architecture
 
-The finalizer is a five-stage pipeline wrapped in one command. Detection is a
-feedback loop, not a one-shot check.
+The finalizer is a deterministic-gate pipeline wrapped in one command. Editorial
+revision preserves written register and factual fidelity; detector scores are
+recorded as advisory diagnostics rather than a numeric target to game.
 
 ```mermaid
 flowchart TD
     A["finalize PATH or TEXT"] --> B{Path exists?}
     B -- Yes --> C["Copy to working/<br/>input/ untouched<br/>+ adjacent task brief"]
     B -- No --> D["Write raw text to<br/>working/input.md"]
-    C --> E["Baseline score<br/>sloptrim + avoid-ai-writing<br/>provenance inspect"]
+    C --> E["Advisory baseline<br/>score.mjs + inspect_file.py"]
     D --> E
 
-    E --> F["Content loop<br/>avoid-ai-writing -> no-ai-slop -> sloptrim"]
-    F --> G{"avoid-ai-writing <= 15<br/>and sloptrim <= 20?"}
-    G -- No, < 4 passes --> F
-    G -- Yes, or meaning at risk --> H["Provenance pass<br/>invisible Unicode, docx props, C2PA, EXIF"]
+    E --> F["Register-preserving editorial pass<br/>locale, audience, genre, modal force"]
+    F --> G{"check_register.py --against<br/>clean written register?"}
+    G -- No --> F
+    G -- Yes --> H["Character hygiene & provenance pass<br/>sanitize_text.py + scrub_provenance.py"]
 
     H --> I{"Existing .docx with<br/>images, comments, tracked changes?"}
-    I -- No --> J["Rebuild from final Markdown<br/>docx create --from"]
+    I -- No --> J["Build & nativize .docx<br/>build_docx.py + nativize_docx.py"]
     I -- Yes --> K["Edit in place<br/>docx-cli / docx-master"]
 
     J --> L["upgrade_docx.py<br/>compatibilityMode 15"]
     K --> L
-    L --> M["docx validate<br/>check_links.py --http"]
-    M --> N["Final score + render"]
+    L --> M["audit_docx.py (6-pillar gate)<br/>check_links.py --http"]
+    M --> N["Advisory final diagnostics + render"]
     N --> O["output/<name>.docx<br/>working/<name>.report.md"]
 ```
 
@@ -32,22 +33,22 @@ flowchart TD
 | Stage | Owner | Deterministic? | Output |
 |---|---|---|---|
 | Ingest | `scripts/prepare.py` | yes | working copy, `input.md`, task brief |
-| Detect | `scripts/score.mjs` | yes | two scores + findings |
-| Content loop | agent + three text skills | no (editorial) | revised text |
+| Advisory diagnostics | `scripts/score.mjs` + `scripts/detect_neural.py` | yes | regex + per-model neural votes + token coverage (`--external` opt-in only) |
+| Editorial pass | agent + three text skills | no (editorial) | revised written-register prose |
+| Register guard | `scripts/check_register.py` | yes | 0 newly introduced spoken slang / emphatic fragments |
 | Character hygiene | `scripts/sanitize_text.py` | yes | 0 sharp-s, 0 niche Unicode, 0 invisibles |
 | Build & nativize | `scripts/build_docx.py`, `scripts/nativize_docx.py` | yes | Word-native `.docx` (`TableGrid`, built-in styles, theme, footer, TOC, `compatibilityMode=15`) |
-| Provenance scrub | `scripts/scrub_provenance.py` + `vendor/watermarks-remover` | yes | 0 C2PA/EXIF/PNG-tEXt, 0 `customXml`/`webextensions`, clean `docProps`, 0 rsids |
-| Verify & release gate | `scripts/audit_docx.py`, `scripts/check_links.py`, `docx validate`, `docx render` | yes | 6-pillar PASS + visual render + report |
+| Provenance scrub | `scripts/scrub_provenance.py` + `vendor/watermarks-remover` | yes | 0 C2PA/EXIF/PNG-tEXt, 0 `customXml`/`webextensions`, clean `docProps`, 0 Document Inspector hidden surfaces, 0 rsids |
+| Verify & release gate | `scripts/audit_docx.py`, `scripts/check_links.py`, `docx validate`, `docx render` | yes | 6-pillar PASS + advisory diagnostics + visual render + report |
 
-## Why the loop stops
+## Why we decouple detector scores from the rewrite loop
 
-The target is `avoid-ai-writing <= 15` and `sloptrim <= 20`. It stops early when:
-
-- both targets are met, or
-- four passes have run, or
-- the next edit would remove a fact, hedge, attribution or a real voice marker.
-
-A lower score is never worth a false claim or a flat, machine-sounding rewrite.
+Repeatedly rewriting against a local detector score creates a Goodhart loop:
+prose drifts into informal, spoken phrasing (`Punkt.`, `ausbaden`, `eh schon`)
+that lowers one proxy without reliably transferring to external classifiers or
+improving the document. Instead, the release gate enforces deterministic quality
+(validity, styles, character hygiene, provenance cleanliness, links, and written
+register), while detector scores remain transparent advisory signals.
 
 ## Formatting & hygiene contract
 

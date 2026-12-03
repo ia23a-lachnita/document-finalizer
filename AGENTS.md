@@ -54,10 +54,11 @@ These are standing requirements, not optional checks.
 
 ```powershell
 python scripts\prepare.py "<path-or-text>"     # ingest + task brief
-node scripts\score.mjs "<file>"                # regex + local GPU neural ensemble (if .venv installed)
-.venv\Scripts\python.exe scripts\detect_neural.py "<file>" # multilingual PPL/LRR/GLTR + sentence heatmap
-python scripts\detect_external.py "<file>"     # optional GPTZero / Pangram API (via .env keys)
-.venv\Scripts\python.exe scripts\import_gptzero_pdf.py "scan.pdf" # ingest exported GPTZero PDF report
+node scripts\score.mjs "<file>"                # advisory regex + local GPU neural diagnostics (--external opt-in only)
+.venv\Scripts\python.exe scripts\detect_neural.py "<file>" # multilingual PPL/LRR/GLTR + token coverage + heatmap
+python scripts\detect_external.py "<file>"     # explicit opt-in GPTZero / Pangram API (via .env keys)
+.venv\Scripts\python.exe scripts\import_gptzero_pdf.py "scan.pdf" # ingest exported GPTZero/Copyleaks PDF report
+python scripts\check_register.py SOURCE --against ORIG # deterministic written-register guard (no spoken slang drift)
 python scripts\sanitize_text.py SOURCE --check # sharp-s, niche Unicode, invisibles
 python scripts\build_docx.py SOURCE OUT.docx --force --language en-GB
                                                # sanitize + build + nativize + scrub + validate
@@ -65,7 +66,7 @@ python scripts\nativize_docx.py OUT.docx       # Word built-in styles, Table Gri
 python scripts\scrub_provenance.py OUT.docx --in-place # zero watermarks/C2PA/EXIF/rsids
 python scripts\upgrade_docx.py OUT.docx        # force compatibilityMode 15
 python scripts\check_links.py OUT.docx --http  # relationships + live URLs
-python scripts\audit_docx.py OUT.docx          # 6-pillar release gate (all must pass)
+python scripts\audit_docx.py OUT.docx --against ORIG # 6-pillar release gate + advisory writing diagnostics
 docx validate OUT.docx
 docx render OUT.docx                           # visual verification via Word/LibreOffice
 npm test                                       # automated pipeline unit tests
@@ -93,12 +94,16 @@ All skills live in `.opencode/skills/` and load on startup.
    `input/*PROMPT_TO_AI*.md` task brief into `working/` and read it before scoring.
 2. Baseline: `sloptrim` + `avoid-ai-writing` + `inspect_file.py` + `audit_docx.py`,
    saved to the report.
-3. Content loop: `avoid-ai-writing` -> `no-ai-slop` -> `sloptrim`, re-score each pass
-   with `scripts/score.mjs` (which runs both regex detectors AND the local GPU
-   multilingual neural ensemble `scripts/detect_neural.py` when `.venv` is present).
-   Target `avoid-ai-writing <= 15`, `sloptrim <= 20`, and `neural <= 35%` (using the
-   per-sentence PPL/LRR/GLTR heatmap to target robotic low-perplexity sentences);
-   max 4 passes.
+3. Editorial & register pass: set locale, audience, and genre first; edit by
+   section purpose using `avoid-ai-writing`, `no-ai-slop`, and `sloptrim` as
+   style guides (not a numeric score loop). Keep clauses that already work,
+   preserve modal force (`muss`/`darf nicht`/`sollte`, `must`/`must not`/`should`),
+   and run `scripts/check_register.py` (with `--against SOURCE`) to block newly
+   introduced spoken slang or emphatic fragments. Keep `scripts/score.mjs`
+   (regex + local GPU neural ensemble) as advisory before/after diagnostics in
+   the report (reporting text length and token coverage); never chase a numeric
+   detector score at the expense of written register. External API checks require
+   explicit `--external` opt-in on an approved snapshot only.
 4. Character hygiene: `scripts/sanitize_text.py` enforces zero sharp-s (`ß`/`ẞ`,
    unless `--allow-eszett`), zero niche Unicode (em/en dashes, arrows, emojis,
    curly quotes, middle dots, checkboxes, ligatures), and zero invisible/homoglyph chars.
