@@ -440,5 +440,134 @@ class TestRegisterGuardAndExternalOptIn(unittest.TestCase):
             self.assertNotIn("external", data)
 
 
+COVER_SDT = (
+    '<w:sdt><w:sdtPr><w:id w:val="1"/><w:docPartObj><w:docPartGallery w:val="{gallery}"/>'
+    "<w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>"
+    '<w:p><w:r><w:rPr><w:rFonts w:asciiTheme="majorHAnsi"/><w:color w:val="156082"/>'
+    '<w:sz w:val="72"/></w:rPr><w:t>Cover title</w:t></w:r></w:p>'
+    "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p></w:sdtContent></w:sdt>"
+)
+GALLERY_FOOTER = (
+    '<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Page Numbers (Bottom of Page)"/>'
+    "<w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>{body}</w:sdtContent></w:sdt>"
+)
+PAGE_ONLY = (
+    '<w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r>'
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> | Page</w:t></w:r></w:p>'
+)
+
+
+class TestNativeTemplateElements(unittest.TestCase):
+    """Native Word gallery cover pages, page-number blocks and table presets.
+
+    Each exemption is checked from both sides: the native element passes, the
+    same thing outside the native element still fails.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.td = tempfile.TemporaryDirectory(prefix="df-native-test-")
+        md = Path(cls.td.name) / "draft.md"
+        cls.base = Path(cls.td.name) / "base.docx"
+        md.write_text(
+            "# Report\n\n## Data\n\nSome text.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "build_docx.py"), str(md), str(cls.base), "--force", "--language", "en-GB"],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+        assert proc.returncode == 0, proc.stderr + proc.stdout
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.td.cleanup()
+
+    def _variant(self, name: str, *, doc=None, footer=None, styles=None) -> Path:
+        out = Path(self.td.name) / f"{name}.docx"
+        with zipfile.ZipFile(self.base) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+            for n in zin.namelist():
+                data = zin.read(n).decode("utf-8") if n.endswith(".xml") else zin.read(n)
+                if n == "word/document.xml" and doc:
+                    data = doc(data)
+                elif re.match(r"word/footer\d+\.xml$", n) and footer:
+                    data = footer(data)
+                elif n == "word/styles.xml" and styles:
+                    data = styles(data)
+                zout.writestr(n, data)
+        return out
+
+    @staticmethod
+    def _prepend_body(xml: str, block: str) -> str:
+        return xml.replace("<w:body>", "<w:body>" + block, 1)
+
+    @staticmethod
+    def _footer_body(xml: str, body: str) -> str:
+        head = xml[: xml.index(">", xml.index("<w:ftr")) + 1]
+        return head + body + "</w:ftr>"
+
+    def _fmt(self, path: Path) -> list[str]:
+        return audit_docx.audit_formatting(path, require_footer=True)
+
+    def test_base_document_passes(self) -> None:
+        self.assertEqual(self._fmt(self.base), [])
+
+    def test_gallery_cover_page_keeps_its_formatting(self) -> None:
+        p = self._variant("cover", doc=lambda x: self._prepend_body(x, COVER_SDT.format(gallery="Cover Pages")))
+        self.assertEqual(self._fmt(p), [])
+
+    def test_direct_formatting_outside_cover_still_fails(self) -> None:
+        # same runs, but in a content control that is not a cover page
+        p = self._variant("fake", doc=lambda x: self._prepend_body(x, COVER_SDT.format(gallery="Quick Parts")))
+        errs = self._fmt(p)
+        self.assertTrue(any("w:rFonts" in e for e in errs), errs)
+        self.assertTrue(any("w:color" in e for e in errs), errs)
+        self.assertTrue(any("w:sz" in e for e in errs), errs)
+
+    def test_direct_formatting_after_cover_still_fails(self) -> None:
+        leak = '<w:p><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>red</w:t></w:r></w:p>'
+        p = self._variant("after", doc=lambda x: self._prepend_body(x, COVER_SDT.format(gallery="Cover Pages") + leak))
+        self.assertTrue(any("w:color" in e for e in self._fmt(p)))
+
+    def test_gallery_page_number_footer_without_numpages_passes(self) -> None:
+        p = self._variant("gfoot", footer=lambda x: self._footer_body(x, GALLERY_FOOTER.format(body=PAGE_ONLY)))
+        self.assertEqual(self._fmt(p), [])
+
+    def test_plain_page_only_footer_fails(self) -> None:
+        p = self._variant("pfoot", footer=lambda x: self._footer_body(x, PAGE_ONLY))
+        self.assertTrue(any("footer" in e for e in self._fmt(p)))
+
+    def test_gallery_footer_without_page_field_fails(self) -> None:
+        text_only = '<w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr><w:r><w:t>Page</w:t></w:r></w:p>'
+        p = self._variant("nofield", footer=lambda x: self._footer_body(x, GALLERY_FOOTER.format(body=text_only)))
+        self.assertTrue(any("footer" in e for e in self._fmt(p)))
+
+    def _restyle_tables(self, style_id: str, define: bool) -> Path:
+        style = (f'<w:style w:type="table" w:styleId="{style_id}"><w:name w:val="{style_id}"/>'
+                 '<w:basedOn w:val="TableNormal"/></w:style>')
+        return self._variant(
+            f"tbl-{style_id}",
+            doc=lambda x: x.replace('<w:tblStyle w:val="TableGrid"/>', f'<w:tblStyle w:val="{style_id}"/>'),
+            styles=(lambda x: x.replace("</w:styles>", style + "</w:styles>")) if define else None,
+        )
+
+    def test_word_table_preset_passes(self) -> None:
+        self.assertEqual(self._fmt(self._restyle_tables("GridTable4-Accent1", define=True)), [])
+
+    def test_custom_table_style_fails(self) -> None:
+        errs = self._fmt(self._restyle_tables("FancyTable", define=True))
+        self.assertTrue(any("non-built-in table style" in e for e in errs), errs)
+
+    def test_undefined_table_preset_fails(self) -> None:
+        errs = self._fmt(self._restyle_tables("ListTable3-Accent2", define=False))
+        self.assertTrue(any("undefined" in e for e in errs), errs)
+
+    def test_preset_lookalikes_fail(self) -> None:
+        for bad in ("GridTable9-Accent1", "GridTable4-Accent7", "MyGridTable4"):
+            self.assertFalse(audit_docx.is_builtin_table_style(bad), bad)
+
+
 if __name__ == "__main__":
     unittest.main()

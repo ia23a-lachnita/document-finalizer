@@ -3,7 +3,8 @@
 
 Release-gate pillars (all 6 must pass):
   1. OOXML validity (`docx validate`)
-  2. Word-native formatting (built-in styles only, Table Grid, no direct fonts/
+  2. Word-native formatting (built-in styles only, Table Grid or Word table
+     preset, gallery cover page exempt, no direct fonts/
      colors/shading, no skipped headings, no empty spacer paragraphs, no manual
      bullets, visuals within margins, theme-font charts, native footer, compat 15)
   3. Character & sharp-s hygiene (0 sharp s, 0 niche Unicode, 0 invisible chars,
@@ -98,7 +99,45 @@ BUILTIN_R_STYLES = frozenset(
         "FooterChar",
     }
 )
-BUILTIN_TBL_STYLES = frozenset({"TableGrid", "TableNormal"})
+BUILTIN_TBL_STYLES = frozenset({"TableGrid", "TableNormal", "TableGridLight"})
+# Word's own table presets (Table Design gallery), e.g. GridTable4-Accent1,
+# ListTable3, PlainTable2. Only these exact built-in ids are accepted.
+BUILTIN_TBL_PRESET_RE = re.compile(
+    r"^(?:(?:Grid|List)Table[1-7](?:Light)?|PlainTable[1-5])(?:-Accent[1-6])?$"
+)
+# Word building blocks whose own formatting is part of the native gallery item.
+NATIVE_GALLERY_BLOCKS = ("Cover Pages",)
+
+
+def is_builtin_table_style(style_id: str) -> bool:
+    return style_id in BUILTIN_TBL_STYLES or bool(BUILTIN_TBL_PRESET_RE.match(style_id))
+
+
+def strip_native_gallery_blocks(xml: str) -> str:
+    """Remove whole <w:sdt> blocks that hold a native Word gallery cover page.
+
+    Only blocks whose docPartGallery is listed in NATIVE_GALLERY_BLOCKS are
+    removed, so direct formatting anywhere else in the body is still reported.
+    """
+    out, pos = [], 0
+    for m in re.finditer(r'<w:docPartGallery w:val="([^"]+)"/>', xml):
+        if m.group(1) not in NATIVE_GALLERY_BLOCKS or m.start() < pos:
+            continue
+        start = xml.rfind("<w:sdt>", pos, m.start())
+        if start < 0:
+            continue
+        depth, end = 0, None
+        for t in re.finditer(r"<w:sdt>|</w:sdt>", xml[start:]):
+            depth += 1 if t.group(0) == "<w:sdt>" else -1
+            if depth == 0:
+                end = start + t.end()
+                break
+        if end is None:
+            continue
+        out.append(xml[pos:start])
+        pos = end
+    out.append(xml[pos:])
+    return "".join(out)
 
 MEDIA_AND_META_FORBIDDEN_MARKERS = (
     b"c2pa",
@@ -176,13 +215,15 @@ def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
             elif st not in defined_styles:
                 errors.append(f"character style referenced but undefined in styles.xml: {st}")
         for st in used_t:
-            if st not in BUILTIN_TBL_STYLES:
+            if not is_builtin_table_style(st):
                 errors.append(f"non-built-in table style used: {st}")
             elif st not in defined_styles:
                 errors.append(f"table style referenced but undefined in styles.xml: {st}")
 
-        # 3. Direct formatting leaks in runs & paragraphs
-        run_rprs = re.findall(r"(?<=<w:r>)<w:rPr>(.*?)</w:rPr>", doc_xml, re.S)
+        # 3. Direct formatting leaks in runs & paragraphs (a native gallery cover
+        #    page keeps the formatting Word ships with it; nothing else is exempt)
+        body_xml = strip_native_gallery_blocks(doc_xml)
+        run_rprs = re.findall(r"(?<=<w:r>)<w:rPr>(.*?)</w:rPr>", body_xml, re.S)
         if any("<w:rFonts" in r for r in run_rprs):
             errors.append("direct custom font (w:rFonts) found in document body runs")
         if any("<w:color" in r for r in run_rprs):
@@ -194,17 +235,19 @@ def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
         if any("<w:sz " in r or "<w:szCs " in r for r in run_rprs):
             errors.append("direct font size (w:sz) found in document body runs")
 
-        pprs = re.findall(r"<w:pPr>(.*?)</w:pPr>", doc_xml, re.S)
+        pprs = re.findall(r"<w:pPr>(.*?)</w:pPr>", body_xml, re.S)
         if any("<w:shd" in p for p in pprs):
             errors.append("direct paragraph shading (w:shd) found in document body")
         if any("<w:pBdr" in p for p in pprs):
             errors.append("direct paragraph border (w:pBdr) found in document body")
 
-        # 4. Tables: must use TableGrid, no direct borders/shading, cantSplit, tblHeader
-        tables = re.findall(r"<w:tbl\b[^>]*>.*?</w:tbl>", doc_xml, re.S)
+        # 4. Tables: built-in Word table style (Table Grid or a Word preset such as
+        #    Grid Table 4 - Accent 1), no direct borders/shading, cantSplit, tblHeader
+        tables = re.findall(r"<w:tbl\b[^>]*>.*?</w:tbl>", body_xml, re.S)
         for idx, tbl in enumerate(tables, 1):
-            if '<w:tblStyle w:val="TableGrid"/>' not in tbl:
-                errors.append(f"table {idx}: missing built-in TableGrid style")
+            ts = re.search(r'<w:tblStyle w:val="([^"]+)"/>', tbl)
+            if not ts or ts.group(1) == "TableNormal" or not is_builtin_table_style(ts.group(1)):
+                errors.append(f"table {idx}: missing built-in table style (Table Grid or Word preset)")
             if "<w:tblBorders>" in tbl:
                 errors.append(f"table {idx}: direct w:tblBorders override present")
             if "<w:tcBorders>" in tbl:
@@ -273,8 +316,14 @@ def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
                 errors.append("missing native footer reference")
             else:
                 all_footer = "".join(zf.read(f).decode("utf-8", errors="replace") for f in footer_parts)
-                if "PAGE" not in all_footer or "NUMPAGES" not in all_footer:
-                    errors.append("footer missing native PAGE / NUMPAGES fields")
+                has_page = bool(re.search(r'(?:<w:instrText[^>]*>|w:instr=")\s*PAGE\b', all_footer))
+                has_numpages = "NUMPAGES" in all_footer
+                # Word's own page-number building block ("Page Numbers (Bottom of Page)")
+                # may show the PAGE field alone, e.g. "3 | Page".
+                gallery_page = '<w:docPartGallery w:val="Page Numbers' in all_footer
+                if not has_page or not (has_numpages or gallery_page):
+                    errors.append("footer missing native PAGE / NUMPAGES fields "
+                                  "(or Word page-number building block with PAGE)")
 
     return errors
 
