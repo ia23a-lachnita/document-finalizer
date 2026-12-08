@@ -126,20 +126,24 @@ Deliver `output/<name>.docx` with `working/<name>.report.md`.
 
 ## Formatting rules
 
-- Built-in Word styles only: `Title`, `Subtitle`, `Heading 1-3`, `Normal`,
-  `List Paragraph` (Word default bullets/numbers), `Quote`, `Caption`, `Table Grid`,
-  `Header`, `Footer`, `TOCHeading`, `TOC1-3`.
-- Word theme fonts (Calibri or Aptos, 11pt body), no custom fonts, no direct
-  run colors, no cell/paragraph shading, no fake callout boxes.
-- Tables use `TableGrid` with `w:tblHeader` and `w:cantSplit`; visuals fit within
+- Word-native styles only: any style or preset Word ships is allowed
+  (`scripts/word_builtin_styles.txt`, e.g. `Heading 1-9`, `Intense Quote`,
+  `Grid Table 4 Accent 1`); pick what fits the content. User-made styles fail.
+- Word gallery blocks (cover page, page numbers, table of contents, text box,
+  ...) keep the formatting Word ships with them. Elsewhere: Word theme fonts
+  (Calibri or Aptos, 11pt body), no custom fonts, no direct run colors, no
+  cell/paragraph shading, no fake callout boxes.
+- Tables use a Word table design (`Table Grid` or any Word table preset, not the
+  raw `Normal Table`) with `w:tblHeader` and `w:cantSplit`; visuals fit within
   printable margins; embedded charts use theme fonts only.
 - Headings carry `OutlineLevel` without skipping levels; lists use real numbering;
   figure captions go below, table captions go above (`Caption` style).
 - Character hygiene: zero sharp-s (`ß`/`ẞ` -> `ss`/`SS`), zero niche Unicode
   (em/en dashes, arrows, emojis, curly quotes, fancy bullets, checkboxes, ligatures),
   zero invisible Unicode or homoglyphs.
-- Page footer with native `PAGE`/`NUMPAGES` fields, localized to the document
-  language (`Page X of Y`, `Seite X von Y`); TOC for documents over ~1,200 words.
+- Page footer with a native `PAGE` field, localized to the document language
+  (builder default `Page X of Y` / `Seite X von Y`; a Word page-number block
+  such as `3 | Seite` is fine too); TOC for documents over ~1,200 words.
 - No empty paragraphs as spacing; no typed heading numbers or fake bullets.
 - `scripts/audit_docx.py` and `docx validate` must pass; compatibility mode must be 15.
 

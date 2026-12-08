@@ -535,38 +535,75 @@ class TestNativeTemplateElements(unittest.TestCase):
         p = self._variant("gfoot", footer=lambda x: self._footer_body(x, GALLERY_FOOTER.format(body=PAGE_ONLY)))
         self.assertEqual(self._fmt(p), [])
 
-    def test_plain_page_only_footer_fails(self) -> None:
+    def test_page_field_footer_without_total_passes(self) -> None:
         p = self._variant("pfoot", footer=lambda x: self._footer_body(x, PAGE_ONLY))
-        self.assertTrue(any("footer" in e for e in self._fmt(p)))
+        self.assertEqual(self._fmt(p), [])
+
+    def test_typed_page_number_footer_fails(self) -> None:
+        typed = '<w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr><w:r><w:t>Page 1</w:t></w:r></w:p>'
+        p = self._variant("typed", footer=lambda x: self._footer_body(x, typed))
+        self.assertTrue(any("PAGE field" in e for e in self._fmt(p)))
 
     def test_gallery_footer_without_page_field_fails(self) -> None:
         text_only = '<w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr><w:r><w:t>Page</w:t></w:r></w:p>'
         p = self._variant("nofield", footer=lambda x: self._footer_body(x, GALLERY_FOOTER.format(body=text_only)))
         self.assertTrue(any("footer" in e for e in self._fmt(p)))
 
-    def _restyle_tables(self, style_id: str, define: bool) -> Path:
-        style = (f'<w:style w:type="table" w:styleId="{style_id}"><w:name w:val="{style_id}"/>'
+    def test_other_word_galleries_keep_their_formatting(self) -> None:
+        for gallery in ("Table of Contents", "Text Boxes", "Bibliographies"):
+            p = self._variant(f"gal-{gallery}", doc=lambda x, g=gallery: self._prepend_body(x, COVER_SDT.format(gallery=g)))
+            self.assertEqual(self._fmt(p), [], gallery)
+
+    def test_user_galleries_stay_checked(self) -> None:
+        for gallery in ("AutoText", "Custom 1"):
+            p = self._variant(f"ugal-{gallery}", doc=lambda x, g=gallery: self._prepend_body(x, COVER_SDT.format(gallery=g)))
+            self.assertTrue(any("w:color" in e for e in self._fmt(p)), gallery)
+
+    def _restyle_tables(self, style_id: str, name: str | None, *, custom: bool = False) -> Path:
+        flag = ' w:customStyle="1"' if custom else ""
+        style = (f'<w:style w:type="table"{flag} w:styleId="{style_id}"><w:name w:val="{name}"/>'
                  '<w:basedOn w:val="TableNormal"/></w:style>')
         return self._variant(
-            f"tbl-{style_id}",
+            f"tbl-{style_id}-{custom}",
             doc=lambda x: x.replace('<w:tblStyle w:val="TableGrid"/>', f'<w:tblStyle w:val="{style_id}"/>'),
-            styles=(lambda x: x.replace("</w:styles>", style + "</w:styles>")) if define else None,
+            styles=(lambda x: x.replace("</w:styles>", style + "</w:styles>")) if name else None,
         )
 
-    def test_word_table_preset_passes(self) -> None:
-        self.assertEqual(self._fmt(self._restyle_tables("GridTable4-Accent1", define=True)), [])
+    def test_any_word_table_preset_passes(self) -> None:
+        for sid, name in (
+            ("GridTable4-Accent1", "Grid Table 4 Accent 1"),
+            ("GridTable5Dark-Accent3", "Grid Table 5 Dark Accent 3"),
+            ("ListTable6Colorful", "List Table 6 Colorful"),
+            ("PlainTable2", "Plain Table 2"),
+            ("MediumShading1-Accent2", "Medium Shading 1 Accent 2"),
+            ("TableClassic1", "Table Classic 1"),
+        ):
+            self.assertEqual(self._fmt(self._restyle_tables(sid, name)), [], name)
 
     def test_custom_table_style_fails(self) -> None:
-        errs = self._fmt(self._restyle_tables("FancyTable", define=True))
+        errs = self._fmt(self._restyle_tables("FancyTable", "Fancy Table"))
         self.assertTrue(any("non-built-in table style" in e for e in errs), errs)
 
+    def test_builtin_name_marked_custom_fails(self) -> None:
+        errs = self._fmt(self._restyle_tables("MyGrid", "Grid Table 4 Accent 1", custom=True))
+        self.assertTrue(any("non-built-in table style" in e for e in errs), errs)
+
+    def test_raw_normal_table_fails(self) -> None:
+        p = self._variant(
+            "tbl-raw", doc=lambda x: x.replace('<w:tblStyle w:val="TableGrid"/>', '<w:tblStyle w:val="TableNormal"/>')
+        )
+        errs = self._fmt(p)
+        self.assertTrue(any("no Word table design" in e for e in errs), errs)
+
     def test_undefined_table_preset_fails(self) -> None:
-        errs = self._fmt(self._restyle_tables("ListTable3-Accent2", define=False))
+        errs = self._fmt(self._restyle_tables("ListTable3-Accent2", None))
         self.assertTrue(any("undefined" in e for e in errs), errs)
 
     def test_preset_lookalikes_fail(self) -> None:
-        for bad in ("GridTable9-Accent1", "GridTable4-Accent7", "MyGridTable4"):
-            self.assertFalse(audit_docx.is_builtin_table_style(bad), bad)
+        for bad in ("Grid Table 9 Accent 1", "Grid Table 4 Accent 7", "My Grid Table 4", "", None):
+            self.assertFalse(audit_docx.is_word_builtin_style_name(bad), bad)
+        for good in ("Grid Table 4 Accent 1", "heading 1", "Heading 1", "Intense Quote", "Table Grid"):
+            self.assertTrue(audit_docx.is_word_builtin_style_name(good), good)
 
 
 if __name__ == "__main__":

@@ -3,10 +3,11 @@
 
 Release-gate pillars (all 6 must pass):
   1. OOXML validity (`docx validate`)
-  2. Word-native formatting (built-in styles only, Table Grid or Word table
-     preset, gallery cover page exempt, no direct fonts/
-     colors/shading, no skipped headings, no empty spacer paragraphs, no manual
-     bullets, visuals within margins, theme-font charts, native footer, compat 15)
+  2. Word-native formatting (any style or preset Word ships, tables with a Word
+     table design, Word gallery blocks such as cover pages keep their own look,
+     no direct fonts/colors/shading elsewhere, no skipped headings, no empty
+     spacer paragraphs, no manual bullets, visuals within margins, theme-font
+     charts, footer with a PAGE field, compat 15)
   3. Character & sharp-s hygiene (0 sharp s, 0 niche Unicode, 0 invisible chars,
      0 exotic spaces, 0 homoglyphs across body, headers, footers, notes, charts)
   4. Zero watermark & provenance traces (inspect_file.py clean, no customXml,
@@ -47,74 +48,77 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_register import check_file as check_register_file  # noqa: E402
 from sanitize_text import inspect_docx_chars  # noqa: E402
 
-BUILTIN_P_STYLES = frozenset(
+# Every style and preset Word itself ships (Heading 1, Intense Quote, Grid Table
+# 4 Accent 1, List Table 6 Colorful, Table Classic 1, ...), by w:name, from the
+# latent style list Word 365 writes into each document. Any of these is native.
+WORD_BUILTIN_STYLE_NAMES = frozenset(
+    line.strip().lower()
+    for line in (Path(__file__).resolve().parent / "word_builtin_styles.txt").read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.startswith("#")
+)
+# "Normal Table" is a table with no design at all: raw grid-less cells.
+RAW_TABLE_STYLE_NAMES = frozenset({"normal table"})
+# Word's own building-block galleries (Insert > Cover Page, Page Number, Table of
+# Contents, Header, Footer, Text Box, ...). Their formatting ships with Word.
+# Quick Parts / AutoText / custom galleries hold user content and stay checked.
+NATIVE_GALLERY_BLOCKS = frozenset(
     {
-        "Normal",
-        "Title",
-        "Subtitle",
-        "Heading1",
-        "Heading2",
-        "Heading3",
-        "Heading4",
-        "Heading5",
-        "Heading6",
-        "Heading7",
-        "Heading8",
-        "Heading9",
-        "ListParagraph",
-        "ListBullet",
-        "ListNumber",
-        "Quote",
-        "IntenseQuote",
-        "Caption",
-        "NoSpacing",
-        "Header",
-        "Footer",
-        "TOCHeading",
-        "TOC1",
-        "TOC2",
-        "TOC3",
-        "FootnoteText",
-        "EndnoteText",
+        "Cover Pages",
+        "Table of Contents",
+        "Bibliographies",
+        "Equations",
+        "Headers",
+        "Footers",
+        "Text Boxes",
+        "Watermarks",
+        "Tables",
+        "Page Numbers",
+        "Page Numbers (Top of Page)",
+        "Page Numbers (Bottom of Page)",
+        "Page Numbers (Margins)",
     }
 )
-BUILTIN_R_STYLES = frozenset(
-    {
-        "DefaultParagraphFont",
-        "Hyperlink",
-        "FollowedHyperlink",
-        "Strong",
-        "Emphasis",
-        "IntenseEmphasis",
-        "IntenseReference",
-        "FootnoteReference",
-        "EndnoteReference",
-        "Heading1Char",
-        "Heading2Char",
-        "Heading3Char",
-        "TitleChar",
-        "SubtitleChar",
-        "QuoteChar",
-        "HeaderChar",
-        "FooterChar",
-    }
-)
-BUILTIN_TBL_STYLES = frozenset({"TableGrid", "TableNormal", "TableGridLight"})
-# Word's own table presets (Table Design gallery), e.g. GridTable4-Accent1,
-# ListTable3, PlainTable2. Only these exact built-in ids are accepted.
-BUILTIN_TBL_PRESET_RE = re.compile(
-    r"^(?:(?:Grid|List)Table[1-7](?:Light)?|PlainTable[1-5])(?:-Accent[1-6])?$"
-)
-# Word building blocks whose own formatting is part of the native gallery item.
-NATIVE_GALLERY_BLOCKS = ("Cover Pages",)
 
 
-def is_builtin_table_style(style_id: str) -> bool:
-    return style_id in BUILTIN_TBL_STYLES or bool(BUILTIN_TBL_PRESET_RE.match(style_id))
+def is_word_builtin_style_name(name: str | None) -> bool:
+    return bool(name) and name.strip().lower() in WORD_BUILTIN_STYLE_NAMES
+
+
+def parse_style_defs(styles_xml: str) -> dict[str, dict]:
+    """styleId -> {type, name, custom, link} for every style in styles.xml."""
+    defs: dict[str, dict] = {}
+    for m in re.finditer(r"<w:style\b([^>]*)>(.*?)</w:style>", styles_xml, re.S):
+        sid = re.search(r'w:styleId="([^"]+)"', m.group(1))
+        if not sid:
+            continue
+        typ = re.search(r'w:type="([^"]+)"', m.group(1))
+        name = re.search(r'<w:name w:val="([^"]+)"', m.group(2))
+        link = re.search(r'<w:link w:val="([^"]+)"', m.group(2))
+        defs[sid.group(1)] = {
+            "type": typ.group(1) if typ else "paragraph",
+            "name": html.unescape(name.group(1)) if name else None,
+            "custom": 'w:customStyle="1"' in m.group(1),
+            "link": link.group(1) if link else None,
+        }
+    return defs
+
+
+def is_native_style(style_id: str, defs: dict[str, dict]) -> bool:
+    """A Word built-in style or preset, or the character half Word links to one
+    (e.g. "Heading 1 Char"). A user-made style is not native."""
+    d = defs.get(style_id)
+    if d is None:
+        return False
+    if not d["custom"] and is_word_builtin_style_name(d["name"]):
+        return True
+    if d["type"] == "character" and d["link"]:
+        base = defs.get(d["link"])
+        return bool(base) and base["link"] == style_id and not base["custom"] and is_word_builtin_style_name(base["name"])
+    return False
 
 
 def strip_native_gallery_blocks(xml: str) -> str:
-    """Remove whole <w:sdt> blocks that hold a native Word gallery cover page.
+    """Remove whole <w:sdt> blocks that hold a native Word gallery item.
 
     Only blocks whose docPartGallery is listed in NATIVE_GALLERY_BLOCKS are
     removed, so direct formatting anywhere else in the body is still reported.
@@ -198,27 +202,19 @@ def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
         if not cm or cm.group(1) != "15":
             errors.append(f"compatibilityMode is {cm.group(1) if cm else 'missing'} (expected 15)")
 
-        # 2. Defined & built-in styles only
-        defined_styles = set(re.findall(r'<w:style\b[^>]*w:styleId="([^"]+)"', styles_xml))
+        # 2. Native Word styles only: any style or preset Word ships (by name),
+        #    defined in styles.xml; user-made styles fail
+        style_defs = parse_style_defs(styles_xml)
         used_p = sorted(set(re.findall(r'<w:pStyle\s+w:val="([^"]+)"', doc_xml)))
         used_r = sorted(set(re.findall(r'<w:rStyle\s+w:val="([^"]+)"', doc_xml)))
         used_t = sorted(set(re.findall(r'<w:tblStyle\s+w:val="([^"]+)"', doc_xml)))
 
-        for st in used_p:
-            if st not in BUILTIN_P_STYLES:
-                errors.append(f"non-built-in paragraph style used: {st}")
-            elif st not in defined_styles:
-                errors.append(f"paragraph style referenced but undefined in styles.xml: {st}")
-        for st in used_r:
-            if st not in BUILTIN_R_STYLES:
-                errors.append(f"non-built-in character style used: {st}")
-            elif st not in defined_styles:
-                errors.append(f"character style referenced but undefined in styles.xml: {st}")
-        for st in used_t:
-            if not is_builtin_table_style(st):
-                errors.append(f"non-built-in table style used: {st}")
-            elif st not in defined_styles:
-                errors.append(f"table style referenced but undefined in styles.xml: {st}")
+        for kind, used in (("paragraph", used_p), ("character", used_r), ("table", used_t)):
+            for st in used:
+                if st not in style_defs:
+                    errors.append(f"{kind} style referenced but undefined in styles.xml: {st}")
+                elif not is_native_style(st, style_defs):
+                    errors.append(f"non-built-in {kind} style used: {st}")
 
         # 3. Direct formatting leaks in runs & paragraphs (a native gallery cover
         #    page keeps the formatting Word ships with it; nothing else is exempt)
@@ -241,13 +237,19 @@ def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
         if any("<w:pBdr" in p for p in pprs):
             errors.append("direct paragraph border (w:pBdr) found in document body")
 
-        # 4. Tables: built-in Word table style (Table Grid or a Word preset such as
-        #    Grid Table 4 - Accent 1), no direct borders/shading, cantSplit, tblHeader
+        # 4. Tables: any Word table design (Table Grid or a preset such as Grid
+        #    Table 4 Accent 1), not the raw "Normal Table"; no direct borders or
+        #    shading on top of it; cantSplit, tblHeader
         tables = re.findall(r"<w:tbl\b[^>]*>.*?</w:tbl>", body_xml, re.S)
         for idx, tbl in enumerate(tables, 1):
             ts = re.search(r'<w:tblStyle w:val="([^"]+)"/>', tbl)
-            if not ts or ts.group(1) == "TableNormal" or not is_builtin_table_style(ts.group(1)):
-                errors.append(f"table {idx}: missing built-in table style (Table Grid or Word preset)")
+            tdef = style_defs.get(ts.group(1)) if ts else None
+            if (
+                not ts
+                or not is_native_style(ts.group(1), style_defs)
+                or (tdef["name"] or "").lower() in RAW_TABLE_STYLE_NAMES
+            ):
+                errors.append(f"table {idx}: no Word table design (Table Grid or a Word table preset)")
             if "<w:tblBorders>" in tbl:
                 errors.append(f"table {idx}: direct w:tblBorders override present")
             if "<w:tcBorders>" in tbl:
@@ -309,21 +311,16 @@ def audit_formatting(path: Path, *, require_footer: bool) -> list[str]:
             if custom_fonts:
                 errors.append(f"{chart}: custom chart font(s) {sorted(set(custom_fonts))}")
 
-        # 8. Native footer with PAGE & NUMPAGES
+        # 8. Native footer with a real PAGE field (any layout: "3", "3 | Page",
+        #    "Page 3 of 9"); a typed page number does not count
         if require_footer:
             footer_parts = [n for n in names if re.match(r"^word/footer\d+\.xml$", n, re.I)]
             if not footer_parts or "<w:footerReference" not in doc_xml:
                 errors.append("missing native footer reference")
             else:
                 all_footer = "".join(zf.read(f).decode("utf-8", errors="replace") for f in footer_parts)
-                has_page = bool(re.search(r'(?:<w:instrText[^>]*>|w:instr=")\s*PAGE\b', all_footer))
-                has_numpages = "NUMPAGES" in all_footer
-                # Word's own page-number building block ("Page Numbers (Bottom of Page)")
-                # may show the PAGE field alone, e.g. "3 | Page".
-                gallery_page = '<w:docPartGallery w:val="Page Numbers' in all_footer
-                if not has_page or not (has_numpages or gallery_page):
-                    errors.append("footer missing native PAGE / NUMPAGES fields "
-                                  "(or Word page-number building block with PAGE)")
+                if not re.search(r'(?:<w:instrText[^>]*>|w:instr=")\s*PAGE\b', all_footer):
+                    errors.append("footer missing native PAGE field")
 
     return errors
 
